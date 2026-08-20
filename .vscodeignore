@@ -3,11 +3,9 @@
 src/**
 **/*.ts
 .gitignore
-README.md
-diana_description/**
-*.vsix
-CLAUDE.md
 tsconfig.json
+*.vsix
+.claude/**
 models/downloads/**
 models/wudi_624/**
 media/refs/**
