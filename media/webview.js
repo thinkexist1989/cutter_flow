@@ -837,6 +837,7 @@ window.addEventListener("message", async (event) => {
         urdfLoader.packages = packagesPath;
       }
       const robot = await urdfLoader.loadAsync(url);
+      applyStationViewFrame(robot);
 
       applyLoadedModel(robot);
       currentUrdfRobot = robot;
@@ -913,7 +914,7 @@ async function loadModelFromFile(file) {
       const text = await file.text();
       urdfLoader.workingPath = "";
       const robot = urdfLoader.parse(text);
-      robot.rotation.x = -Math.PI / 2;
+      applyStationViewFrame(robot);
       applyLoadedModel(robot);
       currentUrdfRobot = robot;
       updateAxesMode();
@@ -934,6 +935,11 @@ async function loadModelFromFile(file) {
       lastFailedUrl
     });
   }
+}
+
+// 工位 URDF：导轨沿 +Z，地面法向为 −Y。绕 X −90° 后地面落到 XY，与 Z-up 相机/网格一致。
+function applyStationViewFrame(robot) {
+  robot.rotation.x = -Math.PI / 2;
 }
 
 function applyLoadedModel(sceneObject) {
