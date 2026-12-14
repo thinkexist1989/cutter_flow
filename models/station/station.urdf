@@ -17,78 +17,6 @@
       <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
       <geometry><mesh filename="meshes/part_002_part.stl" scale="0.001 0.001 0.001"/></geometry>
     </collision>
-    <visual name="part_020_visual_2">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_020_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_020_collision_2">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_020_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_021_visual_3">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_021_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_021_collision_3">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_021_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_022_visual_4">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_022_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_022_collision_4">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_022_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_023_visual_5">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_023_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_023_collision_5">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_023_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_024_visual_6">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_024_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_024_collision_6">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_024_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_025_visual_7">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_025_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_025_collision_7">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_025_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_026_visual_8">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_026_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_026_collision_8">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_026_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_027_visual_9">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_027_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_027_collision_9">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_027_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
-    <visual name="part_028_visual_10">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_028_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </visual>
-    <collision name="part_028_collision_10">
-      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
-      <geometry><mesh filename="meshes/part_028_1.stl" scale="0.001 0.001 0.001"/></geometry>
-    </collision>
     <visual name="part_004_visual_11">
       <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
       <geometry><mesh filename="meshes/part_004_cutter_4plus5.stl" scale="0.001 0.001 0.001"/></geometry>
@@ -106,6 +34,196 @@
       <geometry><mesh filename="meshes/part_001_part.stl" scale="0.001 0.001 0.001"/></geometry>
     </collision>
   </link>
+  <!-- 取料架刀齿 1–9：同一米制网格，沿料架 Y 每隔 380mm。质量 41.151 kg。 -->
+  <link name="tooth_1">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_1_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_1_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_1_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_1"/>
+  </joint>
+  <link name="tooth_2">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_2_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_2_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_2_joint" type="fixed">
+    <origin xyz="0 0 0.38" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_2"/>
+  </joint>
+  <link name="tooth_3">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_3_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_3_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_3_joint" type="fixed">
+    <origin xyz="0 0 0.76" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_3"/>
+  </joint>
+  <link name="tooth_4">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_4_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_4_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_4_joint" type="fixed">
+    <origin xyz="0 0 1.14" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_4"/>
+  </joint>
+  <link name="tooth_5">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_5_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_5_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_5_joint" type="fixed">
+    <origin xyz="0 0 1.52" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_5"/>
+  </joint>
+  <link name="tooth_6">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_6_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_6_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_6_joint" type="fixed">
+    <origin xyz="0 0 1.90" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_6"/>
+  </joint>
+  <link name="tooth_7">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_7_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_7_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_7_joint" type="fixed">
+    <origin xyz="0 0 2.28" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_7"/>
+  </joint>
+  <link name="tooth_8">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_8_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_8_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_8_joint" type="fixed">
+    <origin xyz="0 0 2.66" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_8"/>
+  </joint>
+  <link name="tooth_9">
+    <inertial>
+      <origin xyz="-5.316825 -1.540071 3.758247" rpy="0 0 0"/>
+      <mass value="41.151"/>
+      <inertia ixx="0.763" ixy="0" ixz="0" iyy="0.754" iyz="0" izz="0.334"/>
+    </inertial>
+    <visual name="tooth_9_visual">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+      <material name="tooth_paint"><color rgba="0.18 0.55 0.28 1"/></material>
+    </visual>
+    <collision name="tooth_9_collision">
+      <origin xyz="0 0 0" rpy="1.57079633 0 0"/>
+      <geometry><mesh filename="meshes/tooth_1.stl" scale="1 1 1"/></geometry>
+    </collision>
+  </link>
+  <joint name="tooth_9_joint" type="fixed">
+    <origin xyz="0 0 3.04" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="tooth_9"/>
+  </joint>
   <link name="link_002">
     <inertial>
       <origin xyz="0.39052486 0.6226813 -0.05999996" rpy="0 0 0"/>

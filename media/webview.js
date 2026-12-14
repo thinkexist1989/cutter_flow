@@ -230,6 +230,16 @@ let currentProcess = "无";
 let gripperOpen = true;
 let selectedPickId = null;
 let selectedPlaceId = null;
+let carriedTooth = null;
+const TOOTH_COUNT = 9;
+
+function toothLinkName(id) {
+  return `tooth_${id}`;
+}
+
+function toothJointName(id) {
+  return `tooth_${id}_joint`;
+}
 let dialogResolver = null;
 
 function hideActionDialog(result = null) {
@@ -675,11 +685,27 @@ async function handleAction(action) {
 
   if (action === "夹紧工件") {
     await runProcess("夹紧工件", async () => {
-      const tooth = getTooth(selectedPickId);
+      const pickId = selectedPickId ?? 1;
+      const tooth = getTooth(pickId);
       if (tooth) {
         await moveToWaypoint(getWaypoint(tooth, "pick"));
       }
       await setGripperVisual(false);
+      if (!carriedTooth && pickId >= 1 && pickId <= TOOTH_COUNT) {
+        const linkName = toothLinkName(pickId);
+        const obj = findRobotLink(linkName);
+        const joint = currentUrdfRobot?.joints?.[toothJointName(pickId)];
+        const onRack = obj && (
+          obj.parent === joint
+          || obj.parent?.urdfName === toothJointName(pickId)
+          || obj.parent?.name === toothJointName(pickId)
+          || obj.parent?.urdfName === "base_link"
+        );
+        if (onRack) {
+          const ok = attachToothToGripper(linkName);
+          setStatus(ok ? `已抓住刀齿${pickId}` : `夹紧了，但没找到刀齿${pickId}`);
+        }
+      }
       if (tooth) {
         await moveToWaypoint(getWaypoint(tooth, "pick_lift"));
       }
@@ -699,6 +725,11 @@ async function handleAction(action) {
 
   if (action === "松开工件") {
     await runProcess("松开工件", async () => {
+      if (carriedTooth) {
+        const id = carriedTooth.urdfName || carriedTooth.name || "";
+        detachCarriedTooth();
+        setStatus(`${id.replace("tooth_", "刀齿")}已留在当前位置`);
+      }
       await setGripperVisual(true);
       const tooth = getTooth(selectedPlaceId);
       if (tooth) {
@@ -841,6 +872,7 @@ window.addEventListener("message", async (event) => {
 
       applyLoadedModel(robot);
       currentUrdfRobot = robot;
+      paintPickableTooth();
       updateAxesMode();
       initJointState();
       syncManualDisplays();
@@ -937,9 +969,11 @@ async function loadModelFromFile(file) {
   }
 }
 
-// 工位 URDF：导轨沿 +Z，地面法向为 −Y。绕 X −90° 后地面落到 XY，与 Z-up 相机/网格一致。
+// 工位 URDF：导轨沿 +Z，地面法向为 −Y。绕 X −90° 后地面落到 XY。
+// 再绕世界 Z 顺时针 90°（从上往下看），修正打开时工位左右反了的朝向。
 function applyStationViewFrame(robot) {
   robot.rotation.x = -Math.PI / 2;
+  robot.rotateOnWorldAxis(new THREE.Vector3(0, 0, 1), -Math.PI / 2);
 }
 
 function applyLoadedModel(sceneObject) {
@@ -953,6 +987,7 @@ function applyLoadedModel(sceneObject) {
   gripperJawBase.clear();
   gripperClosedAmt = 0;
   gripperOpen = true;
+  carriedTooth = null;
   currentModel = sceneObject;
   currentUrdfRobot = null;
 
@@ -993,7 +1028,9 @@ function frameObject(object3d) {
   object3d.position.sub(center);
 
   const maxDim = Math.max(size.x, size.y, size.z, 0.1);
-  const distance = maxDim * 1.8;
+  const distance = maxDim * 22;
+  camera.far = Math.max(camera.far, distance * 8);
+  camera.updateProjectionMatrix();
 
   camera.position.set(distance, -distance, distance * 0.7);
   controls.target.set(0, 0, 0);
@@ -1042,6 +1079,64 @@ function gripperLinkObject() {
   return currentUrdfRobot?.links?.link_010
     ?? currentUrdfRobot?.joints?.[jointMap().j6]?.children?.[0]
     ?? null;
+}
+
+function findRobotLink(name) {
+  if (!currentUrdfRobot) return null;
+  if (currentUrdfRobot.links?.[name]) return currentUrdfRobot.links[name];
+  let found = null;
+  currentUrdfRobot.traverse((obj) => {
+    if (found) return;
+    if (obj.name === name || obj.urdfName === name) found = obj;
+  });
+  return found;
+}
+
+function paintPickableTooth() {
+  const color = new THREE.Color(0x2e8b4a);
+  for (let id = 1; id <= TOOTH_COUNT; id += 1) {
+    const tooth = findRobotLink(toothLinkName(id));
+    if (!tooth) continue;
+    tooth.traverse((child) => {
+      if (!child.isMesh) return;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      mats.forEach((mat) => {
+        if (!mat) return;
+        if (mat.color) mat.color.copy(color);
+        mat.metalness = 0.15;
+        mat.roughness = 0.55;
+        mat.needsUpdate = true;
+      });
+    });
+  }
+}
+
+function attachToothToGripper(linkName) {
+  const tooth = findRobotLink(linkName);
+  const grip = gripperLinkObject();
+  if (!tooth || !grip) {
+    debugPrint(`attach tooth failed name=${linkName} tooth=${!!tooth} grip=${!!grip}`);
+    return false;
+  }
+  if (tooth.parent === grip) {
+    carriedTooth = tooth;
+    return true;
+  }
+  currentUrdfRobot.updateMatrixWorld(true);
+  grip.attach(tooth);
+  carriedTooth = tooth;
+  debugPrint(`${linkName} 已挂到夹爪`);
+  return true;
+}
+
+function detachCarriedTooth() {
+  const tooth = carriedTooth;
+  if (!tooth || !currentUrdfRobot) return false;
+  currentUrdfRobot.updateMatrixWorld(true);
+  currentUrdfRobot.attach(tooth);
+  carriedTooth = null;
+  debugPrint(`${tooth.urdfName || tooth.name} 已从夹爪放下`);
+  return true;
 }
 
 function collectGripperJaws() {
