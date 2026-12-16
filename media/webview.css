@@ -234,9 +234,35 @@ button:focus-visible {
 }
 
 .caption-hint {
+  margin-left: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
+}
+
+#expandViewer {
+  color: var(--primary);
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#expandViewer:hover {
+  text-decoration: underline;
+}
+
+.viewer-expanded .center-panel {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  border: 0;
+  border-radius: 0;
 }
 
 .viewer-wrap {
@@ -540,6 +566,7 @@ button:focus-visible {
 }
 
 .capsule-btn {
+  white-space: nowrap;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -677,5 +704,58 @@ button:focus-visible {
 
   .status-process {
     margin-left: 0;
+  }
+}
+
+/* VS Code often opens the viewer in a second, narrow editor group. */
+@media (max-width: 860px) {
+  .workspace {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(215px, 1fr) minmax(116px, 30%);
+    overflow: auto;
+  }
+
+  .center-panel {
+    grid-area: 1 / 1 / 2 / 3;
+    min-height: 0;
+  }
+
+  .side-panel {
+    width: auto;
+  }
+
+  .app-header,
+  .app-header-tools,
+  .tool-group {
+    gap: 5px;
+    padding: 0 4px;
+  }
+
+  .status-bar {
+    gap: 2px;
+    margin: 5px 10px;
+  }
+
+  .status-item {
+    padding: 2px 5px;
+  }
+}
+
+@media (max-width: 620px) {
+  .brand, .status-item[data-key="force"] {
+    display: none;
+  }
+
+  .app-header-tools {
+    justify-content: space-between;
+  }
+
+  .process-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .capsule-btn {
+    padding: 5px 8px;
   }
 }

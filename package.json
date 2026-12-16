@@ -1,8 +1,8 @@
 {
   "name": "three-model-viewer",
   "displayName": "Three Model Viewer",
-  "description": "VS Code extension to preview the cutter-tooth assembly station URDF using three.js",
-  "version": "0.0.33",
+  "description": "Preview GLB and URDF models and simulate the EFORT cutter-tooth station on a dredger.",
+  "version": "0.0.34",
   "publisher": "localdev",
   "engines": {
     "vscode": "^1.77.0"
@@ -35,6 +35,7 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
+    "test": "node tests/station.mjs",
     "watch": "tsc -watch -p ./",
     "release": "node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));const v=p.version.split('.');v[2]=String(Number(v[2])+1);p.version=v.join('.');fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n');console.log('Version bumped to '+p.version)\" && npx vsce package --allow-missing-repository"
   },
@@ -42,6 +43,7 @@
     "@types/node": "^20.14.10",
     "@types/vscode": "^1.77.0",
     "@vscode/vsce": "^3.9.2",
+    "htmlparser2": "^10.1.0",
     "typescript": "^5.5.4"
   },
   "dependencies": {

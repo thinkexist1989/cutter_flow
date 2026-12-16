@@ -1,10 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
-import { MTLLoader } from "three/addons/loaders/MTLLoader.js";
-import URDFLoader from "urdf-loader";
 import { ViewportGizmo } from "three-viewport-gizmo";
+import { loadModel } from "./modelLoader.js";
+import { createMarineScene } from "./marine.js";
 import { solveIkRobust, waypointToJ6Target, fkArm, modouPointToRail, modouJointsToUrdf } from "./ik.js";
 console.log("webview loaded");
 // Use Z-up convention throughout: affects ViewportGizmo coordinate conversions
@@ -22,7 +20,7 @@ const tcpLabel = document.getElementById("tcpLabel");
 const tcpToggleBtn = document.getElementById("tcpToggle");
 const dropOverlayElement = document.createElement("div");
 dropOverlayElement.className = "drop-overlay";
-dropOverlayElement.textContent = "将工位 URDF 拖放到此处";
+dropOverlayElement.textContent = "将 GLB 或 URDF 拖放到此处";
 viewerElement.appendChild(dropOverlayElement);
 
 const capsuleToolbar = document.createElement("div");
@@ -35,7 +33,20 @@ axesBtn.id = "axesButton";
 axesBtn.textContent = "坐标轴";
 capsuleToolbar.appendChild(axesBtn);
 
+const marineToggle = document.createElement("button");
+marineToggle.className = "capsule-btn";
+marineToggle.id = "marineToggle";
+marineToggle.textContent = "海上场景";
+marineToggle.hidden = true;
+capsuleToolbar.appendChild(marineToggle);
+
 const viewerHint = document.getElementById("viewerHint");
+const expandButton = document.getElementById("expandViewer");
+expandButton.addEventListener("click", () => {
+  const expanded = document.body.classList.toggle("viewer-expanded");
+  expandButton.textContent = expanded ? "还原布局" : "展开视图";
+  expandButton.setAttribute("aria-pressed", String(expanded));
+});
 
 function fmt(vec, digits = 3) {
   if (!vec) return "null";
@@ -97,7 +108,7 @@ camera.position.set(3, -3, 2);
 camera.up.set(0, 0, 1);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(Math.max(viewerElement.clientWidth, 1), Math.max(viewerElement.clientHeight, 1));
 viewerElement.appendChild(renderer.domElement);
 
@@ -106,16 +117,10 @@ controls.enableDamping = true;
 controls.target.set(0, 0, 0.5);
 controls.update();
 
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
-scene.add(ambientLight);
-
-const directionalLight = new THREE.DirectionalLight(0xffffff, 1.1);
-directionalLight.position.set(4, 8, 6);
-scene.add(directionalLight);
-
 const grid = new THREE.GridHelper(20, 20, 0x3f3f46, 0x2a2a30);
 grid.rotation.x = Math.PI / 2;
 scene.add(grid);
+const marine = createMarineScene({ scene, renderer, camera, controls, grid });
 
 const gizmo = new ViewportGizmo(camera, renderer, {
   container: viewerElement,
@@ -124,67 +129,10 @@ const gizmo = new ViewportGizmo(camera, renderer, {
 });
 gizmo.attachControls(controls);
 
-const loader = new GLTFLoader();
-const urdfLoader = new URDFLoader();
-
-const _defaultMeshLoader = urdfLoader.defaultMeshLoader.bind(urdfLoader);
-urdfLoader.loadMeshCb = (meshPath, manager, material, done) => {
-  if (/\.obj$/i.test(meshPath)) {
-    const mtlPath = meshPath.replace(/\.obj$/i, ".mtl");
-    const basePath = meshPath.substring(0, meshPath.lastIndexOf("/") + 1);
-
-    const applyObj = (mtlResult) => {
-      const objLoader = new OBJLoader(manager);
-      if (mtlResult) {
-        mtlResult.preload();
-        for (const mat of Object.values(mtlResult.materials)) {
-          mat.side = THREE.DoubleSide;
-          mat.wireframe = false;
-          if (mat.specular) mat.specular.setRGB(0.08, 0.08, 0.08);
-          mat.shininess = 25;
-        }
-        objLoader.setMaterials(mtlResult);
-      }
-      objLoader.load(
-        meshPath,
-        (obj) => {
-          done(obj);
-        },
-        undefined,
-        (err) => done(null, err)
-      );
-    };
-
-    const mtlLoader = new MTLLoader(manager);
-    mtlLoader.setResourcePath(basePath);
-    mtlLoader.load(mtlPath, applyObj, undefined, () => applyObj(null));
-  } else if (/\.glb$/i.test(meshPath) || /\.gltf$/i.test(meshPath)) {
-    loader.load(
-      meshPath,
-      (gltf) => {
-        gltf.scene.traverse((child) => {
-          if (!child.isMesh) return;
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          mats.forEach((m) => {
-            if (!m) return;
-            m.wireframe = false;
-            m.needsUpdate = true;
-          });
-        });
-        done(gltf.scene);
-      },
-      undefined,
-      (err) => done(null, err)
-    );
-  } else {
-    _defaultMeshLoader(meshPath, manager, material, done);
-  }
-};
 let currentModel = null;
 let currentUrdfRobot = null;
 let dragDepth = 0;
-let loadingSource = "unknown";
-let lastFailedUrl = "";
+let loadToken = 0;
 let axesVisible = false;
 const originalMaterialProps = new Map();
 let jointAxesHelpers = [];
@@ -193,11 +141,6 @@ let jointAxesHelpers = [];
 let tcpConnected = false;
 let tcpListening = false;
 const jointAngles = {};
-
-loader.manager.onError = (url) => {
-  lastFailedUrl = String(url ?? "");
-  console.error("[Three Model Viewer] Resource load failed:", lastFailedUrl);
-};
 
 openButton?.addEventListener("click", () => {
   vscode.postMessage({ type: "requestOpenModel" });
@@ -311,7 +254,8 @@ actionDialog?.addEventListener("click", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    hideActionDialog(null);
+    if (!actionDialog.classList.contains("hidden")) hideActionDialog(null);
+    else if (document.body.classList.contains("viewer-expanded")) expandButton.click();
   }
 });
 
@@ -337,6 +281,15 @@ function setStatusItem(key, on, alarm = false) {
 }
 
 function updateProcessBar() {
+  if (!currentUrdfRobot) {
+    for (const el of [statusConnect, statusDevice, statusGrip, statusForce, statusProcess]) {
+      if (el) el.textContent = "—";
+    }
+    for (const key of ["connect", "device", "grip"]) setStatusItem(key, false);
+    document.querySelector(".btn-segment.is-active")?.classList.remove("is-active");
+    if (viewerHint) viewerHint.textContent = "模型预览";
+    return;
+  }
   if (statusConnect) statusConnect.textContent = deviceConnected ? "已连接" : "断开";
   setStatusItem("connect", deviceConnected);
   if (statusDevice) statusDevice.textContent = eStopLocked ? "急停锁定" : "正常";
@@ -353,6 +306,11 @@ function updateProcessBar() {
 }
 
 function syncManualDisplays() {
+  if (!currentUrdfRobot) {
+    if (railDisplay) railDisplay.textContent = "—";
+    document.querySelectorAll("[data-joint-display]").forEach((el) => { el.textContent = "—"; });
+    return;
+  }
   const map = jointMap();
   const railName = map.rail;
   const railVal = jointAngles[railName] ?? 0;
@@ -371,15 +329,7 @@ function syncManualDisplays() {
 function setProcessButtonsLocked(locked) {
   document.querySelectorAll("[data-action]").forEach((button) => {
     const action = button.getAttribute("data-action") || "";
-    if (action === "急停") {
-      button.disabled = false;
-      return;
-    }
-    if (action === "复位") {
-      button.disabled = false;
-      return;
-    }
-    button.disabled = locked;
+    button.disabled = !currentUrdfRobot || (locked && action !== "急停" && action !== "复位");
   });
 }
 
@@ -551,15 +501,18 @@ async function runProcess(name, work) {
     await showMessageDialog("急停锁定", "请先点击复位解除急停。");
     return;
   }
+  const model = currentModel;
   currentProcess = name;
   updateProcessBar();
   setStatus(`执行: ${name}`);
   try {
     await work();
+    if (model !== currentModel) return;
     if (!eStopLocked) {
       setStatus(`${name} 完成`);
     }
   } catch (error) {
+    if (model !== currentModel) return;
     setStatus(`${name} 中断`);
     console.error(error);
   }
@@ -567,6 +520,7 @@ async function runProcess(name, work) {
 }
 
 async function handleAction(action) {
+  const model = currentModel;
   if (action === "急停") {
     eStopLocked = true;
     cancelMotion();
@@ -689,8 +643,10 @@ async function handleAction(action) {
       const tooth = getTooth(pickId);
       if (tooth) {
         await moveToWaypoint(getWaypoint(tooth, "pick"));
+        if (model !== currentModel) return;
       }
       await setGripperVisual(false);
+      if (model !== currentModel) return;
       if (!carriedTooth && pickId >= 1 && pickId <= TOOTH_COUNT) {
         const linkName = toothLinkName(pickId);
         const obj = findRobotLink(linkName);
@@ -731,6 +687,7 @@ async function handleAction(action) {
         setStatus(`${id.replace("tooth_", "刀齿")}已留在当前位置`);
       }
       await setGripperVisual(true);
+      if (model !== currentModel) return;
       const tooth = getTooth(selectedPlaceId);
       if (tooth) {
         await moveToWaypoint(getWaypoint(tooth, "assemble_retract"));
@@ -744,6 +701,7 @@ async function handleAction(action) {
     debugPrint("安全回位 → URDF home (q=0, rail=0)。墨斗 safe=(0,-1500,1000) 不是导出零位，不走 IK。");
     await runProcess("安全回位", async () => {
       await setGripperVisual(true);
+      if (model !== currentModel) return;
       const home = { ...(stationConfig?.home ?? {}) };
       await moveToJoints(home, 2000);
       probeScene("after 安全回位");
@@ -787,7 +745,7 @@ viewerElement.addEventListener("dragenter", (event) => {
   event.preventDefault();
   dragDepth += 1;
   viewerElement.classList.add("drag-active");
-  setStatus("松开以加载 URDF");
+  setStatus("松开以加载 GLB 或 URDF");
 });
 
 viewerElement.addEventListener("dragover", (event) => {
@@ -802,7 +760,7 @@ viewerElement.addEventListener("dragleave", (event) => {
   dragDepth = Math.max(dragDepth - 1, 0);
   if (dragDepth === 0) {
     viewerElement.classList.remove("drag-active");
-    setStatus(currentModel ? "工位模型已加载" : "未加载模型");
+    setStatus(currentModel ? "模型已加载" : "未加载模型");
   }
 });
 
@@ -813,11 +771,11 @@ viewerElement.addEventListener("drop", async (event) => {
 
   const file = getFirstModelFile(event.dataTransfer?.files);
   if (!file) {
-    setStatus("未找到 URDF 文件");
+    setStatus("未找到 GLB 或 URDF 文件");
     return;
   }
 
-  await loadModelFromFile(file);
+  await openModel({ fileName: file.name, file });
 });
 
 window.addEventListener("resize", () => {
@@ -841,65 +799,7 @@ window.addEventListener("message", async (event) => {
   console.log("message =", event.data);
   const message = event.data;
   if (message.type === "loadModelUrl") {
-    loadingSource = "open-dialog-url";
-    lastFailedUrl = "";
-    const fileName = typeof message.fileName === "string" ? message.fileName : "model";
-    const sourcePath = typeof message.sourcePath === "string" ? message.sourcePath : fileName;
-    const url = typeof message.url === "string" ? message.url : "";
-    const workingPath = typeof message.workingPath === "string" ? message.workingPath : "";
-    const packagesPath = typeof message.packagesPath === "string" ? message.packagesPath : "";
-    stationConfig = message.stationConfig && typeof message.stationConfig === "object"
-      ? message.stationConfig
-      : null;
-    trajectories = message.trajectories && typeof message.trajectories === "object"
-      ? message.trajectories
-      : null;
-
-    if (!url) {
-      setStatus("加载失败：未提供模型地址");
-      return;
-    }
-
-    setStatus(`正在加载 ${fileName}…`);
-
-    try {
-      urdfLoader.workingPath = workingPath;
-      if (packagesPath) {
-        urdfLoader.packages = packagesPath;
-      }
-      const robot = await urdfLoader.loadAsync(url);
-      applyStationViewFrame(robot);
-
-      applyLoadedModel(robot);
-      currentUrdfRobot = robot;
-      paintPickableTooth();
-      updateAxesMode();
-      initJointState();
-      syncManualDisplays();
-      updateProcessBar();
-      const extra = trajectories?.teeth ? " · 轨迹已加载" : (stationConfig ? " · 工位点位已加载" : "");
-      setStatus(`工位已加载 · ${countMovableJoints()} 个关节${extra}`);
-      debugPrint(`loaded ${fileName} traj=${Boolean(trajectories?.teeth)} teeth=${trajectories?.teeth?.length ?? 0}`);
-      const jaws = collectGripperJaws();
-      debugPrint(`夹爪 visuals A=${jaws.a.length} B=${jaws.b.length} (${jaws.a.map((o) => o.name).join(",")}/${jaws.b.map((o) => o.name).join(",")})`);
-      debugPrint(`TCP1 STOOL z=${Math.abs(trajectories?.tcp_to_j6_z_mm ?? 450)} mm (J6=TCP-R*(0,0,z))`);
-      debugPrint(`rail map zero=${stationConfig?.rail?.zero_mm} sign=${stationConfig?.rail?.sign}`);
-      debugPrint(`墨斗→URDF: p_rail = J1 + Rx90(p_cad)  J1=${fmt(modouPointToRail([0, 0, 0]))}`);
-      probeScene("q=0 after load");
-      const homeFk = fkArm(0, [0, 0, 0, 0, 0, 0]);
-      debugPrint(`FK home j6(m)=${fmt(homeFk.t)}  // CAD/URDF zero, not 墨斗 safe`);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      const details = buildLoadErrorDetails(errorMessage);
-      setStatus(details);
-      console.error("[Three Model Viewer] loadModelUrl failed", {
-        source: loadingSource,
-        fileName,
-        url,
-        error,
-        lastFailedUrl
-      });
-    }
+    await openModel(message);
   } else if (message.type === "jointAngles") {
     const angles = message.angles;
     if (angles && typeof angles === "object") {
@@ -916,10 +816,13 @@ window.addEventListener("message", async (event) => {
   }
 });
 
+setProcessButtonsLocked(true);
+vscode.postMessage({ type: "viewerReady" });
 animate();
 
 function animate() {
   requestAnimationFrame(animate);
+  marine.update();
   controls.update();
   renderer.render(scene, camera);
 
@@ -929,43 +832,55 @@ function animate() {
 function resize() {
   const width = Math.max(viewerElement.clientWidth, 1);
   const height = Math.max(viewerElement.clientHeight, 1);
+  const previousAspect = camera.aspect;
   camera.aspect = width / height;
+  marine.resize(previousAspect);
   camera.updateProjectionMatrix();
   renderer.setSize(width, height);
   gizmo.update();
 }
 
-async function loadModelFromFile(file) {
-  lastFailedUrl = "";
-  loadingSource = "drag-drop";
-  const lowerName = file.name.toLowerCase();
-  setStatus(`正在加载 ${file.name}…`);
+async function openModel(request) {
+  const { fileName, file, url, stationGlbUrl } = request;
+  if (!url && !file) {
+    setStatus("加载失败：未提供模型地址");
+    return;
+  }
 
+  const token = ++loadToken;
+  let lastFailedUrl = "";
+  setStatus(`正在加载 ${stationGlbUrl ? "工位 GLB" : fileName}…`);
   try {
-    if (lowerName.endsWith(".urdf")) {
-      const text = await file.text();
-      urdfLoader.workingPath = "";
-      const robot = urdfLoader.parse(text);
-      applyStationViewFrame(robot);
-      applyLoadedModel(robot);
-      currentUrdfRobot = robot;
-      updateAxesMode();
-      initJointState();
-      setStatus(`模型已加载：${file.name} · ${countMovableJoints()} 个关节（拖放可能缺少网格）`);
+    const { model, fallback } = await loadModel(request, (resource) => {
+      lastFailedUrl = resource;
+      console.error("[Three Model Viewer] Resource load failed:", resource);
+    });
+    if (token !== loadToken) {
+      disposeObject(model);
       return;
     }
+    if (model.isURDFRobot) applyStationViewFrame(model);
+    applyLoadedModel(model, request);
 
-    setStatus("不支持的文件类型，请使用 .urdf");
+    if (!currentUrdfRobot) {
+      setStatus(`已加载 ${fileName} · GLB 预览`);
+      return;
+    }
+    const format = fallback ? "备用 STL" : stationGlbUrl ? "工位 GLB" : "URDF";
+    const extra = trajectories?.teeth ? " · 轨迹已加载" : (stationConfig ? " · 工位点位已加载" : "");
+    const warning = file ? "（拖放可能缺少网格）" : "";
+    setStatus(`${format} 已加载 · ${countMovableJoints()} 个关节${extra}${warning}`);
+    const jaws = collectGripperJaws();
+    debugPrint(`夹爪 visuals A=${jaws.a.length} B=${jaws.b.length}`);
+    debugPrint(`TCP1 STOOL z=${Math.abs(trajectories?.tcp_to_j6_z_mm ?? 450)} mm (J6=TCP-R*(0,0,z))`);
+    debugPrint(`rail map zero=${stationConfig?.rail?.zero_mm} sign=${stationConfig?.rail?.sign}`);
+    debugPrint(`墨斗→URDF: p_rail = J1 + Rx90(p_cad)  J1=${fmt(modouPointToRail([0, 0, 0]))}`);
+    probeScene("q=0 after load");
   } catch (error) {
+    if (token !== loadToken) return;
     const errorMessage = error instanceof Error ? error.message : String(error);
-    const details = buildLoadErrorDetails(errorMessage);
-    setStatus(details);
-    console.error("[Three Model Viewer] loadModelFromFile failed", {
-      source: loadingSource,
-      fileName: file.name,
-      error,
-      lastFailedUrl
-    });
+    setStatus(buildLoadErrorDetails(errorMessage, lastFailedUrl, Boolean(file)));
+    console.error("[Three Model Viewer] load failed", { fileName, url, error, lastFailedUrl });
   }
 }
 
@@ -976,7 +891,10 @@ function applyStationViewFrame(robot) {
   robot.rotateOnWorldAxis(new THREE.Vector3(0, 0, 1), -Math.PI / 2);
 }
 
-function applyLoadedModel(sceneObject) {
+function applyLoadedModel(model, request) {
+  cancelMotion();
+  gripperAnimToken++;
+  hideActionDialog();
   if (currentModel) {
     scene.remove(currentModel);
     disposeObject(currentModel);
@@ -988,21 +906,26 @@ function applyLoadedModel(sceneObject) {
   gripperClosedAmt = 0;
   gripperOpen = true;
   carriedTooth = null;
-  currentModel = sceneObject;
-  currentUrdfRobot = null;
-
-  sceneObject.traverse((child) => {
-    if (!child.isMesh) return;
-    const mats = Array.isArray(child.material) ? child.material : [child.material];
-    mats.forEach((m) => {
-      if (!m) return;
-      m.wireframe = false;
-      m.needsUpdate = true;
-    });
-  });
+  selectedPickId = selectedPlaceId = null;
+  currentProcess = "无";
+  currentModel = model;
+  currentUrdfRobot = model.isURDFRobot ? model : null;
+  stationConfig = request.stationConfig ?? null;
+  trajectories = request.trajectories ?? null;
+  for (const key of Object.keys(jointAngles)) delete jointAngles[key];
+  initJointState();
+  setProcessButtonsLocked(eStopLocked);
+  syncManualDisplays();
+  updateProcessBar();
 
   scene.add(currentModel);
-  frameObject(currentModel);
+  if (request.stationGlbUrl) {
+    marine.frameStation(currentModel);
+  } else {
+    marine.disable();
+    frameObject(currentModel);
+  }
+  updateAxesMode();
 }
 
 function getFirstModelFile(fileList) {
@@ -1012,9 +935,7 @@ function getFirstModelFile(fileList) {
 
   for (const file of fileList) {
     const lowerName = file.name.toLowerCase();
-    if (lowerName.endsWith(".urdf")) {
-      return file;
-    }
+    if (lowerName.endsWith(".urdf") || lowerName.endsWith(".glb")) return file;
   }
 
   return null;
@@ -1027,27 +948,37 @@ function frameObject(object3d) {
 
   object3d.position.sub(center);
 
-  const maxDim = Math.max(size.x, size.y, size.z, 0.1);
-  const distance = maxDim * 22;
-  camera.far = Math.max(camera.far, distance * 8);
+  const radius = Math.max(size.length() * 0.5, 0.01);
+  const fov = THREE.MathUtils.degToRad(camera.fov / 2);
+  const halfAngle = Math.atan(Math.tan(fov) * Math.min(1, camera.aspect));
+  const distance = radius * 1.08 / Math.sin(halfAngle);
+  camera.near = distance / 1000;
+  camera.far = Math.max(100, distance * 20);
   camera.updateProjectionMatrix();
 
-  camera.position.set(distance, -distance, distance * 0.7);
+  camera.position.set(1, -1, 0.7).setLength(distance);
   controls.target.set(0, 0, 0);
   controls.update();
 }
 
 function disposeObject(root) {
+  // GLB primitives often share both materials and packed PBR textures.
+  const resources = new Set();
   root.traverse((child) => {
-    if (child.isMesh) {
-      child.geometry?.dispose();
-      if (Array.isArray(child.material)) {
-        child.material.forEach((material) => material.dispose?.());
-      } else {
-        child.material?.dispose?.();
+    if (child.geometry) resources.add(child.geometry);
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    for (const material of materials) {
+      if (!material || resources.has(material)) continue;
+      resources.add(material);
+      for (const value of Object.values(material)) {
+        if (value?.isTexture && value !== scene.environment) resources.add(value);
       }
     }
   });
+  for (const resource of resources) {
+    if (resource.isTexture) resource.image?.close?.();
+    resource.dispose();
+  }
 }
 
 function setStatus(text) {
@@ -1090,25 +1021,6 @@ function findRobotLink(name) {
     if (obj.name === name || obj.urdfName === name) found = obj;
   });
   return found;
-}
-
-function paintPickableTooth() {
-  const color = new THREE.Color(0x2e8b4a);
-  for (let id = 1; id <= TOOTH_COUNT; id += 1) {
-    const tooth = findRobotLink(toothLinkName(id));
-    if (!tooth) continue;
-    tooth.traverse((child) => {
-      if (!child.isMesh) return;
-      const mats = Array.isArray(child.material) ? child.material : [child.material];
-      mats.forEach((mat) => {
-        if (!mat) return;
-        if (mat.color) mat.color.copy(color);
-        mat.metalness = 0.15;
-        mat.roughness = 0.55;
-        mat.needsUpdate = true;
-      });
-    });
-  }
 }
 
 function attachToothToGripper(linkName) {
@@ -1241,6 +1153,7 @@ function updateAxesMode() {
   for (const helper of jointAxesHelpers) {
     helper.parent?.remove(helper);
     helper.geometry?.dispose();
+    helper.material?.dispose();
   }
   jointAxesHelpers = [];
 
@@ -1271,6 +1184,11 @@ function updateAxesMode() {
         joint.add(helper);
         jointAxesHelpers.push(helper);
       }
+    } else {
+      const size = new THREE.Box3().setFromObject(currentModel).getSize(new THREE.Vector3());
+      const helper = new THREE.AxesHelper(size.length() * 0.35);
+      currentModel.attach(helper);
+      jointAxesHelpers.push(helper);
     }
   } else {
     currentModel.traverse((child) => {
@@ -1290,13 +1208,13 @@ function updateAxesMode() {
   }
 }
 
-function buildLoadErrorDetails(errorMessage) {
+function buildLoadErrorDetails(errorMessage, lastFailedUrl, dropped) {
   if (errorMessage.includes("Failed to fetch")) {
     if (lastFailedUrl) {
       return `Load failed: Failed to fetch resource ${lastFailedUrl}`;
     }
 
-    if (loadingSource === "drag-drop") {
+    if (dropped) {
       return "Load failed: Failed to fetch. Drag-drop model may reference external textures/buffers; use Open button from the same folder.";
     }
 

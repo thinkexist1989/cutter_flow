@@ -32,21 +32,27 @@ export function activate(context: vscode.ExtensionContext) {
           retainContextWhenHidden: true,
           localResourceRoots: [
             context.extensionUri,
-            vscode.Uri.file(path.parse(process.cwd()).root),
             ...(vscode.workspace.workspaceFolders ?? []).map((w) => w.uri)
           ]
         }
       );
 
-      viewerPanel.webview.html = getWebviewHtml(viewerPanel.webview, context.extensionUri);
-
-      viewerPanel.webview.onDidReceiveMessage(async (message: { type?: string; [key: string]: unknown }) => {
+      const webview = viewerPanel.webview;
+      // Updating resource roots can restart the webview. On its next ready
+      // message restore the selected file instead of overriding it with the station.
+      let selectedModel: vscode.Uri | undefined;
+      webview.onDidReceiveMessage(async (message: { type?: string; [key: string]: unknown }) => {
         if (message.type === "requestOpenModel") {
-          console.log("requestOpenModel");
-          await requestAndLoadModel(viewerPanel!.webview);
+          const selected = await selectModel();
+          if (!selected || viewerPanel?.webview !== webview) return;
+          selectedModel = selected;
+          await loadModelFromUri(webview, selected);
+        } else if (message.type === "viewerReady") {
+          if (selectedModel) await loadModelFromUri(webview, selectedModel);
+          else await loadStationModel(webview);
         } else if (message.type === "requestLoadStation") {
-          console.log("requestLoadStation");
-          await loadStationModel(viewerPanel!.webview);
+          selectedModel = undefined;
+          await loadStationModel(webview);
         } else if (message.type === "startTcp") {
           const port = getTcpPort();
           startTcpServer(port);
@@ -65,7 +71,7 @@ export function activate(context: vscode.ExtensionContext) {
         viewerPanel = undefined;
       });
 
-      await loadStationModel(viewerPanel.webview);
+      webview.html = getWebviewHtml(webview, context.extensionUri);
     }
   );
 
@@ -188,44 +194,43 @@ async function loadStationModel(webview: vscode.Webview): Promise<void> {
     return;
   }
 
-  await loadUrdfFromUri(webview, stationUri);
+  await loadModelFromUri(webview, stationUri);
 }
 
-async function requestAndLoadModel(webview: vscode.Webview): Promise<void> {
-  console.log("showOpenDialog");
+async function selectModel(): Promise<vscode.Uri | undefined> {
   const selected = await vscode.window.showOpenDialog({
     canSelectMany: false,
     canSelectFiles: true,
     canSelectFolders: false,
-    openLabel: "Open URDF Model",
+    openLabel: "打开模型",
     filters: {
-      "URDF Models": ["urdf"]
+      "3D Models": ["glb", "urdf"]
     }
   });
-  console.log("selected =", selected);
-  if (!selected || selected.length === 0) {
-    console.log("cancel");
-    return;
-  }
-
-  await loadUrdfFromUri(webview, selected[0]);
+  return selected?.[0];
 }
 
-async function loadUrdfFromUri(webview: vscode.Webview, selectedUri: vscode.Uri): Promise<void> {
-  console.log("selectedUri =", selectedUri.fsPath);
-  const selectedDirUri = vscode.Uri.file(path.dirname(selectedUri.fsPath));
-  const packagesRootUri = vscode.Uri.file(path.dirname(selectedDirUri.fsPath));
-
-  ensureResourceRoot(webview, selectedDirUri);
-  ensureResourceRoot(webview, packagesRootUri);
-
-  const lowerPath = selectedUri.path.toLowerCase();
-
-  if (!lowerPath.endsWith(".urdf")) {
-    void vscode.window.showWarningMessage("Only .urdf files are supported.");
+async function loadModelFromUri(webview: vscode.Webview, selectedUri: vscode.Uri): Promise<void> {
+  const extension = path.extname(selectedUri.path).toLowerCase();
+  if (extension !== ".urdf" && extension !== ".glb") {
+    void vscode.window.showWarningMessage("请选择 .urdf 或 .glb 文件。");
     return;
   }
 
+  const selectedDirUri = vscode.Uri.joinPath(selectedUri, "..");
+  const packagesRootUri = vscode.Uri.joinPath(selectedDirUri, "..");
+  ensureResourceRoot(webview, extension === ".glb" ? selectedDirUri : packagesRootUri);
+  const model = {
+    type: "loadModelUrl",
+    fileName: path.basename(selectedUri.fsPath),
+    url: webview.asWebviewUri(selectedUri).toString()
+  };
+  if (extension === ".glb") {
+    await webview.postMessage(model);
+    return;
+  }
+
+  const isBundledStation = selectedUri.toString() === getStationUrdfUri()?.toString();
   let stationConfig: unknown = null;
   const stationJsonUri = vscode.Uri.joinPath(selectedDirUri, "station.json");
   try {
@@ -244,25 +249,22 @@ async function loadUrdfFromUri(webview: vscode.Webview, selectedUri: vscode.Uri)
     trajectories = null;
   }
 
-  const msg = {
-    type: "loadModelUrl",
-    fileName: path.basename(selectedUri.fsPath),
-    sourcePath: selectedUri.fsPath,
-    url: webview.asWebviewUri(selectedUri).toString(),
+  await webview.postMessage({
+    ...model,
+    stationGlbUrl: isBundledStation
+      ? webview.asWebviewUri(vscode.Uri.joinPath(selectedDirUri, "station.glb")).toString()
+      : undefined,
     workingPath: webview.asWebviewUri(selectedDirUri).toString() + "/",
     packagesPath: webview.asWebviewUri(packagesRootUri).toString(),
     stationConfig,
     trajectories
-  };
-
-  console.log(msg);
-
-  await webview.postMessage(msg);
+  });
 }
 
 function ensureResourceRoot(webview: vscode.Webview, dirUri: vscode.Uri): void {
   const currentRoots = webview.options.localResourceRoots ?? [];
-  if (currentRoots.some((root) => root.toString() === dirUri.toString())) {
+  if (currentRoots.some((root) => root.scheme === dirUri.scheme && root.authority === dirUri.authority &&
+    (dirUri.path === root.path || dirUri.path.startsWith(root.path.replace(/\/$/, "") + "/")))) {
     return;
   }
 
@@ -381,6 +383,7 @@ function getWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): stri
         <div class="panel-caption">
           <span>三维模型视图</span>
           <span id="viewerHint" class="caption-hint">待命</span>
+          <button type="button" id="expandViewer" aria-pressed="false">展开视图</button>
         </div>
         <div class="viewer-wrap">
           <div id="viewer"></div>
