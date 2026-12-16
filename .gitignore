@@ -1,21 +1,22 @@
 node_modules/
 out/
-examples/build
 *.vsix
 examples/build/
-out/
-node_modules/
-*.vsix
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.stl.bak
+*.mdsimbak
+
 # Logs
 *.log
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
 
-# VS Code extension test artifacts
+# VS Code / editor
 .vscode-test/
-
-# OS/editor temp files
+.claude/
 .DS_Store
 Thumbs.db
