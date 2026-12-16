@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { parseDocument } from "htmlparser2";
 import * as T from "three";
 import { loadModel } from "../media/modelLoader.js";
+import { StationMotion } from "../media/motion.js";
 
 // Minimal DOM surface used by URDFLoader.
 globalThis.Document = class {};
@@ -90,6 +91,8 @@ for (const robot of [model, ref]) {
   robot.updateMatrixWorld(true);
 }
 compare("Home");
+testMotion(model);
+compare("After automatic cycles and reset");
 const q = { link_002_joint: 1.3, link_003_joint: -.3, link_004_joint: .2, joint_6: .12,
   link_007_joint: .5, link_009_joint: .7, link_010_joint: -.18 };
 for (const robot of [model, ref]) {
@@ -122,3 +125,113 @@ for (const source of [{ file }, { url: request.stationGlbUrl }]) {
   assert.equal(standalone.children.length, 29);
 }
 console.log("PASS", file.size, "byte station.glb, no STL fetched on main path");
+
+// Advance the very same clock used for rendering, without sleeping or WebGL.
+function testMotion(robot) {
+  const config = JSON.parse(fs.readFileSync(dir + "station.json"));
+  const trajectories = JSON.parse(fs.readFileSync(dir + "trajectories.json"));
+  const done = [];
+  let telemetry;
+  const sim = new StationMotion(robot, config, trajectories, message => {
+    if (message.type === "telemetry") telemetry = message;
+    else done.push(message);
+  });
+  let runId = 1;
+  const motion = command => sim.handle({ type: "motion", command, runId });
+  const step = (index, action, pick = 4, place = pick, speed = 1) => {
+    sim.handle({ type: "step", index, runId, speed, step: { action, pick, place, ms: 700 } });
+    return performance.now();
+  };
+  const rail = robot.joints[config.joints.rail];
+  const jaw = robot.visual.part_019_visual_3;
+  const openZ = jaw.position.z;
+  const t = step(0, "approach");
+  sim.tick(t + 700);
+  const intermediate = rail.angle;
+  assert(intermediate > 0 && intermediate < 1.14);
+  motion("pause");
+  sim.handle({ type: "manual", action: "导轨 +" });
+  sim.handle({ type: "jointAngles", angles: { [config.joints.rail]: 2 } });
+  sim.tick(t + 10000);
+  assert.equal(intermediate, rail.angle);
+  assert.equal(done.length, 0);
+  motion("resume");
+  sim.tick(performance.now() + 80);
+  assert(rail.angle > intermediate && rail.angle < 1.14);
+  sim.tick(performance.now() + 2000);
+  assert.equal(done.length, 1);
+  assert.equal(telemetry.railMm, 1140);
+
+  const g = step(1, "grip");
+  sim.tick(g + 1810);
+  sim.tick(g + 1950);
+  const halfZ = jaw.position.z;
+  assert(halfZ < openZ && halfZ > openZ - config.gripper.closed);
+  motion("pause");
+  sim.tick(g + 5000);
+  assert.equal(jaw.position.z, halfZ);
+  motion("resume");
+  sim.tick(performance.now() + 200);
+  assert.equal(telemetry.carried, 4);
+  motion("stop");
+  sim.tick(g + 10000);
+  assert.equal(done.length, 1, "no completion sent for cancelled grip");
+  assert.equal(robot.links.tooth_4.parent, robot.links.link_010);
+  runId++;
+  const w = step(0, "wait", 4, 4, 2);
+  assert.equal(robot.links.tooth_4.parent, robot.joints.tooth_4_joint);
+  assert.equal(jaw.position.z, openZ);
+  sim.tick(w + 100);
+  motion("pause");
+  sim.tick(w + 9000);
+  assert.equal(done.length, 1);
+  motion("resume");
+  sim.tick(performance.now() + 300);
+  assert.equal(done.length, 2);
+  motion("estop");
+  sim.handle({ type: "manual", action: "J1 +" });
+  assert.equal(robot.joints[config.joints.j1].angle, 0);
+  motion("reset");
+  sim.handle({ type: "manual", action: "J1 +" });
+  assert(telemetry.jointsDeg[0] > 0);
+
+  runId++;
+  done.length = 0;
+  const actions = ["approach", "inspectTooth", "grip", "transfer", "inspectSeat", "assemble", "release", "home"];
+  for (let pick = 1; pick <= 9; pick++) {
+    const place = 10 - pick;
+    const tooth = robot.links["tooth_" + pick];
+    for (const action of actions) {
+      const index = done.length;
+      const start = step(index, action, pick, place, 4);
+      for (let i = 1; i <= 20 && done.length === index; i++) sim.tick(start + i * 100);
+      assert.equal(done.length, index + 1);
+      assert.equal(done[index].index, index);
+      assert.equal(done[index].runId, runId);
+      assert.equal(done[index].error, undefined);
+      if (action === "grip") {
+        robot.updateMatrixWorld(true);
+        const center = node => bounds(node).getCenter(new T.Vector3());
+        const jaws = center(jaw).lerp(center(robot.visual.part_029_visual_4), 0.5);
+        const offset = jaws.sub(center(tooth));
+        assert(Math.hypot(offset.x, offset.y) < 0.01, "tooth centered within 10 mm under jaws");
+      }
+      if (action === "transfer") {
+        assert.equal(tooth.parent, robot.links.link_010);
+        assert.equal(telemetry.gripperOpen, false);
+        const target = trajectories.teeth[place - 1].waypoints.find(wp => wp.name === "assemble_approach");
+        assert(Math.abs(telemetry.railMm - target.rail_mm) < 1e-6);
+      }
+      if (action === "release") {
+        assert.equal(tooth.parent, robot);
+        assert.equal(telemetry.gripperOpen, true);
+      }
+    }
+    assert.equal(telemetry.railMm, 0);
+    assert(telemetry.jointsDeg.every(deg => Math.abs(deg) < 1e-6));
+  }
+  assert.equal(done.length, 72);
+  motion("stop");
+  motion("reset");
+  console.log("PASS motion, pause, resume, stop, reset, 72-step pick/place sequence");
+}

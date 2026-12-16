@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "speed": 1,
+  "jobs": [
+    { "pick": 1, "place": 1 },
+    { "pick": 2, "place": 2 }
+  ],
+  "routine": [
+    { "action": "approach" },
+    { "action": "inspectTooth", "ms": 700 },
+    { "action": "grip" },
+    { "action": "transfer" },
+    { "action": "inspectSeat", "ms": 700 },
+    { "action": "assemble" },
+    { "action": "release" },
+    { "action": "home" }
+  ]
+}

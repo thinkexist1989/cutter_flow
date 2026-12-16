@@ -3,10 +3,9 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ViewportGizmo } from "three-viewport-gizmo";
 import { loadModel } from "./modelLoader.js";
 import { createMarineScene } from "./marine.js";
-import { solveIkRobust, waypointToJ6Target, fkArm, modouPointToRail, modouJointsToUrdf } from "./ik.js";
-console.log("webview loaded");
-// Use Z-up convention throughout: affects ViewportGizmo coordinate conversions
-// and the default up vector for all Object3D instances.
+import { StationMotion } from "./motion.js";
+
+// The camera, orbit controls and gizmo all use the station's Z-up convention.
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
 const vscode = acquireVsCodeApi();
@@ -15,9 +14,6 @@ const viewerElement = document.getElementById("viewer");
 const openButton = document.getElementById("openButton");
 const stationButton = document.getElementById("stationButton");
 const statusElement = document.getElementById("status");
-const tcpIndicator = document.getElementById("tcpIndicator");
-const tcpLabel = document.getElementById("tcpLabel");
-const tcpToggleBtn = document.getElementById("tcpToggle");
 const dropOverlayElement = document.createElement("div");
 dropOverlayElement.className = "drop-overlay";
 dropOverlayElement.textContent = "将 GLB 或 URDF 拖放到此处";
@@ -40,61 +36,6 @@ marineToggle.textContent = "海上场景";
 marineToggle.hidden = true;
 capsuleToolbar.appendChild(marineToggle);
 
-const viewerHint = document.getElementById("viewerHint");
-const expandButton = document.getElementById("expandViewer");
-expandButton.addEventListener("click", () => {
-  const expanded = document.body.classList.toggle("viewer-expanded");
-  expandButton.textContent = expanded ? "还原布局" : "展开视图";
-  expandButton.setAttribute("aria-pressed", String(expanded));
-});
-
-function fmt(vec, digits = 3) {
-  if (!vec) return "null";
-  return `[${[...vec].map((v) => Number(v).toFixed(digits)).join(", ")}]`;
-}
-
-function deg6(q) {
-  return q.map((v) => ((v * 180) / Math.PI).toFixed(1)).join(", ");
-}
-
-function debugPrint(line) {
-  const text = typeof line === "string" ? line : JSON.stringify(line);
-  console.debug("[station]", text);
-}
-
-function readJointWorld(name) {
-  const joint = currentUrdfRobot?.joints?.[name];
-  if (!joint) return null;
-  currentUrdfRobot.updateMatrixWorld(true);
-  const p = new THREE.Vector3();
-  joint.getWorldPosition(p);
-  return [p.x, p.y, p.z];
-}
-
-function probeScene(tag) {
-  const map = jointMap();
-  const rail = jointAngles[map.rail] ?? 0;
-  const q = currentArmQ();
-  const fk = fkArm(rail, q);
-  const threeRail = readJointWorld(map.rail);
-  const threeJ6 = readJointWorld(map.j6);
-  const modelPos = currentModel
-    ? [currentModel.position.x, currentModel.position.y, currentModel.position.z]
-    : null;
-  debugPrint(`${tag} q_deg=${deg6(q)} rail=${(rail * 1000).toFixed(1)}mm`);
-  debugPrint(`${tag} FK_j6(m)=${fmt(fk.t)}`);
-  debugPrint(`${tag} THREE_j6=${fmt(threeJ6)} THREE_rail=${fmt(threeRail)}`);
-  debugPrint(`${tag} model.offset=${fmt(modelPos)}`);
-  if (threeJ6 && threeRail) {
-    const rel = [threeJ6[0] - threeRail[0], threeJ6[1] - threeRail[1], threeJ6[2] - threeRail[2]];
-    const fkRail = [-4.089, -2.005, 3.89559784 + rail];
-    const fkRel = [fk.t[0] - fkRail[0], fk.t[1] - fkRail[1], fk.t[2] - fkRail[2]];
-    debugPrint(`${tag} THREE_j6-rail=${fmt(rel)}`);
-    debugPrint(`${tag} FK_j6-rail=${fmt(fkRel)}`);
-    debugPrint(`${tag} rel_delta=${fmt([rel[0] - fkRel[0], rel[1] - fkRel[1], rel[2] - fkRel[2]])}`);
-  }
-}
-
 const scene = new THREE.Scene();
 scene.background = new THREE.Color("#10141a");
 
@@ -107,7 +48,18 @@ const camera = new THREE.PerspectiveCamera(
 camera.position.set(3, -3, 2);
 camera.up.set(0, 0, 1);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+function createRenderer() {
+  try {
+    return new THREE.WebGLRenderer({ antialias: true });
+  } catch (error) {
+    const message = "无法启动 WebGL 2，请检查 VS Code 硬件加速与显卡驱动";
+    setStatus(message);
+    vscode.postMessage({ type: "modelState", state: "error", fileName: "", message });
+    throw error;
+  }
+}
+
+const renderer = createRenderer();
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(Math.max(viewerElement.clientWidth, 1), Math.max(viewerElement.clientHeight, 1));
 viewerElement.appendChild(renderer.domElement);
@@ -136,692 +88,83 @@ let loadToken = 0;
 let axesVisible = false;
 const originalMaterialProps = new Map();
 let jointAxesHelpers = [];
+let motion = null;
+let loading = false;
 
-// Joint control state
-let tcpConnected = false;
-let tcpListening = false;
-const jointAngles = {};
+openButton.addEventListener("click", () => vscode.postMessage({ type: "requestOpenModel" }));
+stationButton.addEventListener("click", () => vscode.postMessage({ type: "requestLoadStation" }));
 
-openButton?.addEventListener("click", () => {
-  vscode.postMessage({ type: "requestOpenModel" });
-});
-
-stationButton?.addEventListener("click", () => {
-  setStatus("正在加载工位模型…");
-  vscode.postMessage({ type: "requestLoadStation" });
-});
-
-const actionDialog = document.getElementById("actionDialog");
-const dialogTitle = document.getElementById("dialogTitle");
-const dialogMessage = document.getElementById("dialogMessage");
-const dialogChoices = document.getElementById("dialogChoices");
-const dialogOk = document.getElementById("dialogOk");
-const dialogCancel = document.getElementById("dialogCancel");
-const statusConnect = document.getElementById("statusConnect");
-const statusDevice = document.getElementById("statusDevice");
-const statusGrip = document.getElementById("statusGrip");
-const statusForce = document.getElementById("statusForce");
-const statusProcess = document.getElementById("statusProcess");
-const railDisplay = document.getElementById("railDisplay");
-
-let stationConfig = null;
-let trajectories = null;
-let eStopLocked = false;
-let deviceConnected = false;
-let motionToken = 0;
-let currentProcess = "无";
-let gripperOpen = true;
-let selectedPickId = null;
-let selectedPlaceId = null;
-let carriedTooth = null;
-const TOOTH_COUNT = 9;
-
-function toothLinkName(id) {
-  return `tooth_${id}`;
+function updateModelButtons() {
+  openButton.disabled = stationButton.disabled = !!motion?.busy;
+  if (motion?.busy) clearDrop();
 }
 
-function toothJointName(id) {
-  return `tooth_${id}_joint`;
-}
-let dialogResolver = null;
-
-function hideActionDialog(result = null) {
-  actionDialog?.classList.add("hidden");
-  if (dialogResolver) {
-    const resolve = dialogResolver;
-    dialogResolver = null;
-    resolve(result);
-  }
-}
-
-function showMessageDialog(title, message) {
-  return new Promise((resolve) => {
-    hideActionDialog(null);
-    dialogResolver = resolve;
-    if (dialogTitle) dialogTitle.textContent = title;
-    if (dialogMessage) {
-      dialogMessage.textContent = message;
-      dialogMessage.classList.remove("hidden");
-    }
-    dialogChoices?.classList.add("hidden");
-    if (dialogChoices) dialogChoices.innerHTML = "";
-    dialogOk?.classList.remove("hidden");
-    actionDialog?.classList.remove("hidden");
-  });
-}
-
-function showChoiceDialog(title, items) {
-  return new Promise((resolve) => {
-    hideActionDialog(null);
-    dialogResolver = resolve;
-    if (dialogTitle) dialogTitle.textContent = title;
-    dialogMessage?.classList.add("hidden");
-    if (dialogChoices) {
-      dialogChoices.innerHTML = "";
-      dialogChoices.classList.remove("hidden");
-      for (const item of items) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "choice-btn";
-        btn.textContent = item.label;
-        btn.addEventListener("click", (event) => {
-          event.stopPropagation();
-          hideActionDialog(item.id);
-        });
-        dialogChoices.appendChild(btn);
-      }
-    }
-    dialogOk?.classList.add("hidden");
-    actionDialog?.classList.remove("hidden");
-  });
-}
-
-dialogOk?.addEventListener("click", (event) => {
-  event.stopPropagation();
-  hideActionDialog(true);
-});
-
-dialogCancel?.addEventListener("click", (event) => {
-  event.stopPropagation();
-  hideActionDialog(null);
-});
-
-actionDialog?.addEventListener("click", (event) => {
-  if (event.target === actionDialog) {
-    hideActionDialog(null);
-  }
-});
-
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    if (!actionDialog.classList.contains("hidden")) hideActionDialog(null);
-    else if (document.body.classList.contains("viewer-expanded")) expandButton.click();
-  }
-});
-
-function jointMap() {
-  return stationConfig?.joints ?? {
-    rail: "link_002_joint",
-    j1: "link_003_joint",
-    j2: "link_004_joint",
-    j3: "joint_6",
-    j4: "link_007_joint",
-    j5: "link_009_joint",
-    j6: "link_010_joint",
-    coaxial: "link_008_joint"
-  };
-}
-
-function setStatusItem(key, on, alarm = false) {
-  const item = document.querySelector(`[data-key="${key}"]`);
-  if (!item) return;
-  item.classList.toggle("is-ok", !!on && !alarm);
-  item.classList.toggle("is-off", !on && !alarm);
-  item.classList.toggle("is-alarm", !!alarm);
-}
-
-function updateProcessBar() {
-  if (!currentUrdfRobot) {
-    for (const el of [statusConnect, statusDevice, statusGrip, statusForce, statusProcess]) {
-      if (el) el.textContent = "—";
-    }
-    for (const key of ["connect", "device", "grip"]) setStatusItem(key, false);
-    document.querySelector(".btn-segment.is-active")?.classList.remove("is-active");
-    if (viewerHint) viewerHint.textContent = "模型预览";
-    return;
-  }
-  if (statusConnect) statusConnect.textContent = deviceConnected ? "已连接" : "断开";
-  setStatusItem("connect", deviceConnected);
-  if (statusDevice) statusDevice.textContent = eStopLocked ? "急停锁定" : "正常";
-  setStatusItem("device", !eStopLocked, eStopLocked);
-  if (statusGrip) statusGrip.textContent = gripperOpen ? "松开" : "夹紧";
-  setStatusItem("grip", true);
-  if (statusForce) statusForce.textContent = "----";
-  if (statusProcess) statusProcess.textContent = currentProcess;
-  document.querySelector('[data-action="松开"]')?.classList.toggle("is-active", gripperOpen);
-  document.querySelector('[data-action="夹紧"]')?.classList.toggle("is-active", !gripperOpen);
-  if (viewerHint) {
-    viewerHint.textContent = eStopLocked ? "急停锁定" : currentProcess === "无" ? "待命" : currentProcess;
-  }
-}
-
-function syncManualDisplays() {
-  if (!currentUrdfRobot) {
-    if (railDisplay) railDisplay.textContent = "—";
-    document.querySelectorAll("[data-joint-display]").forEach((el) => { el.textContent = "—"; });
-    return;
-  }
-  const map = jointMap();
-  const railName = map.rail;
-  const railVal = jointAngles[railName] ?? 0;
-  if (railDisplay) {
-    railDisplay.textContent = `${urdfToRailMm(railVal).toFixed(2)} mm`;
-  }
-  const keys = ["j1", "j2", "j3", "j4", "j5", "j6"];
-  keys.forEach((key, index) => {
-    const el = document.querySelector(`[data-joint-display="J${index + 1}"]`);
-    if (!el) return;
-    const val = jointAngles[map[key]] ?? 0;
-    el.textContent = `${(val * 180 / Math.PI).toFixed(2)}°`;
-  });
-}
-
-function setProcessButtonsLocked(locked) {
-  document.querySelectorAll("[data-action]").forEach((button) => {
-    const action = button.getAttribute("data-action") || "";
-    button.disabled = !currentUrdfRobot || (locked && action !== "急停" && action !== "复位");
-  });
-}
-
-function cancelMotion() {
-  motionToken += 1;
-}
-
-function railSpec() {
-  const spec = stationConfig?.rail ?? {};
-  const zero = Number(spec.zero_mm);
-  const sign = Number(spec.sign);
-  return {
-    zero: Number.isFinite(zero) ? zero : 2600,
-    sign: Number.isFinite(sign) ? sign : -1
-  };
-}
-
-function railMmToUrdf(railMm) {
-  const { zero, sign } = railSpec();
-  return sign * (Number(railMm) - zero) / 1000;
-}
-
-function urdfToRailMm(urdfM) {
-  const { zero, sign } = railSpec();
-  return zero + sign * Number(urdfM) * 1000;
-}
-
-function poseFromRecord(record, extra = {}) {
-  const map = jointMap();
-  const pose = { ...(stationConfig?.home ?? {}) };
-  Object.assign(pose, extra);
-  if (record && typeof record.rail_mm === "number") {
-    pose[map.rail] = railMmToUrdf(record.rail_mm);
-  }
-  if (record?.joints && typeof record.joints === "object") {
-    Object.assign(pose, record.joints);
-  }
-  return pose;
-}
-
-function currentArmQ() {
-  const map = jointMap();
-  return [map.j1, map.j2, map.j3, map.j4, map.j5, map.j6].map((name) => jointAngles[name] ?? 0);
-}
-
-function targetsFromIk(q, railM) {
-  const map = jointMap();
-  const pose = {
-    [map.rail]: railM,
-    [map.j1]: q[0],
-    [map.j2]: q[1],
-    [map.j3]: q[2],
-    [map.j4]: q[3],
-    [map.j5]: q[4],
-    [map.j6]: q[5]
-  };
-  if (map.coaxial) pose[map.coaxial] = 0;
-  return pose;
-}
-
-function getTooth(id) {
-  return trajectories?.teeth?.find((tooth) => tooth.id === id) ?? null;
-}
-
-function getWaypoint(tooth, name) {
-  return tooth?.waypoints?.find((wp) => wp.name === name) ?? null;
-}
-
-async function moveToWaypoint(wp) {
-  if (!wp) {
-    debugPrint("moveToWaypoint: wp is null");
-    return false;
-  }
-  const toolZ = Math.abs(trajectories?.tcp_to_j6_z_mm ?? 450);
-  debugPrint("----");
-  debugPrint(`WP ${wp.name} seq=${wp.seq ?? "-"} tooth_rail=${wp.rail_mm}mm`);
-  debugPrint(`墨斗TCP(mm)=${fmt([wp.x, wp.y, wp.z], 2)} rpy=${fmt([wp.rx, wp.ry, wp.rz], 1)}`);
-  const seed = currentArmQ();
-  const railM = railMmToUrdf(wp.rail_mm);
-  if (Array.isArray(wp.joints_deg) && wp.joints_deg.length >= 6) {
-    debugPrint(`墨斗示教(文件)=${wp.joints_deg.map((v) => Number(v).toFixed(4)).join(", ")}`);
-    const taught = modouJointsToUrdf(wp.joints_deg);
-    debugPrint(`插件关节=墨斗且J1+180 → ${deg6(taught.q)}`);
-    if (!taught.ok) {
-      await showMessageDialog("示教点转换失败", `${wp.name} 墨斗关节换到 URDF 误差 ${taught.err.toFixed(3)} m`);
-      return false;
-    }
-    setStatus(`${wp.name} 使用墨斗示教关节`);
-    const moved = await moveToJoints(targetsFromIk(taught.q, railM), 1800);
-    probeScene(`after ${wp.name}`);
-    return moved;
-  }
-  debugPrint(`seed_q_deg=${deg6(seed)} seed_rail=${((jointAngles[jointMap().rail] ?? 0) * 1000).toFixed(1)}mm`);
-  const { pd, Rd, pmRail, j6Cad, toolOffsetCad } = waypointToJ6Target(wp, toolZ, railM);
-  debugPrint(`TCP1=STOOL(0,0,${toolZ}): J6=TCP-R*(0,0,${toolZ}) offset_cad(m)=${fmt(toolOffsetCad)}`);
-  debugPrint(`J6_cad(m)=${fmt(j6Cad)} → J6_rail(m)=${fmt(pmRail)}`);
-  debugPrint(`IK target world pd(m)=${fmt(pd)} railM=${railM.toFixed(3)}`);
-  debugPrint(`Rd_z=${fmt([Rd[0][2], Rd[1][2], Rd[2][2]])}`);
-  const result = solveIkRobust(railM, pd, Rd, seed);
-  debugPrint(`IK ok=${result.ok} err=${result.err.toFixed(5)} it=${result.iterations} q_deg=${deg6(result.q)}`);
-  const fkAfter = fkArm(railM, result.q);
-  debugPrint(`FK(q*) j6=${fmt(fkAfter.t)}  fk-pd=${fmt([fkAfter.t[0] - pd[0], fkAfter.t[1] - pd[1], fkAfter.t[2] - pd[2]])}`);
-  if (!result.ok) {
-    await showMessageDialog("逆解失败", `${wp.name} 误差 ${result.err.toFixed(3)} m，请检查该点是否可达。`);
-    return false;
-  }
-  setStatus(`IK ${wp.name} 误差 ${result.err.toFixed(4)} m`);
-  const moved = await moveToJoints(targetsFromIk(result.q, railM), 1800);
-  probeScene(`after ${wp.name}`);
-  return moved;
-}
-
-function shortestRevoluteDelta(from, to) {
-  let d = to - from;
-  while (d > Math.PI) d -= Math.PI * 2;
-  while (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
-
-function moveToJoints(targets, durationMs = 1600) {
-  if (!currentUrdfRobot?.joints) {
-    return Promise.resolve(false);
-  }
-  if (eStopLocked) {
-    return Promise.resolve(false);
-  }
-
-  const start = {};
-  const delta = {};
-  const names = Object.keys(targets);
-  for (const name of names) {
-    start[name] = jointAngles[name] ?? 0;
-    const joint = currentUrdfRobot.joints[name];
-    const isRevolute = joint?.jointType === "revolute" || joint?.jointType === "continuous";
-    delta[name] = isRevolute
-      ? shortestRevoluteDelta(start[name], targets[name])
-      : targets[name] - start[name];
-  }
-
-  const token = ++motionToken;
-  const t0 = performance.now();
-
-  return new Promise((resolve) => {
-    const step = (now) => {
-      if (token !== motionToken || eStopLocked) {
-        resolve(false);
-        return;
-      }
-      const u = Math.min(1, (now - t0) / Math.max(durationMs, 1));
-      const s = u * u * (3 - 2 * u);
-      const next = {};
-      for (const name of names) {
-        next[name] = start[name] + delta[name] * s;
-      }
-      applyJointAngles(next, true);
-      syncManualDisplays();
-      if (u < 1) {
-        requestAnimationFrame(step);
-      } else {
-        resolve(true);
-      }
-    };
-    requestAnimationFrame(step);
-  });
-}
-
-async function runProcess(name, work) {
-  if (eStopLocked && name !== "复位") {
-    await showMessageDialog("急停锁定", "请先点击复位解除急停。");
-    return;
-  }
-  const model = currentModel;
-  currentProcess = name;
-  updateProcessBar();
-  setStatus(`执行: ${name}`);
-  try {
-    await work();
-    if (model !== currentModel) return;
-    if (!eStopLocked) {
-      setStatus(`${name} 完成`);
-    }
-  } catch (error) {
-    if (model !== currentModel) return;
-    setStatus(`${name} 中断`);
-    console.error(error);
-  }
-  updateProcessBar();
-}
-
-async function handleAction(action) {
-  const model = currentModel;
-  if (action === "急停") {
-    eStopLocked = true;
-    cancelMotion();
-    currentProcess = "急停";
-    setProcessButtonsLocked(true);
-    updateProcessBar();
-    setStatus("急停已触发，夹具保持");
-    return;
-  }
-
-  if (action === "复位") {
-    eStopLocked = false;
-    setProcessButtonsLocked(false);
-    currentProcess = "无";
-    updateProcessBar();
-    setStatus("急停已解除");
-    return;
-  }
-
-  if (action === "连接") {
-    deviceConnected = true;
-    updateProcessBar();
-    setStatus("已切换为连接模式（仿真仍只驱动模型）");
-    return;
-  }
-
-  if (action === "断开") {
-    deviceConnected = false;
-    updateProcessBar();
-    setStatus("已断开，纯仿真模式");
-    return;
-  }
-
-  if (action === "导轨 -" || action === "导轨 +") {
-    const map = jointMap();
-    const step = stationConfig?.steps?.rail_m ?? 0.05;
-    const cur = jointAngles[map.rail] ?? 0;
-    const next = action === "导轨 +" ? cur + step : cur - step;
-    applyJointAngles({ [map.rail]: next }, true);
-    syncManualDisplays();
-    return;
-  }
-
-  const jointStep = action.match(/^(J[1-6]) ([+-])$/);
-  if (jointStep) {
-    const map = jointMap();
-    const key = `j${jointStep[1].slice(1)}`;
-    const jointName = map[key];
-    const step = stationConfig?.steps?.joint_rad ?? 0.08726646;
-    const cur = jointAngles[jointName] ?? 0;
-    const next = jointStep[2] === "+" ? cur + step : cur - step;
-    applyJointAngles({ [jointName]: next }, true);
-    syncManualDisplays();
-    return;
-  }
-
-  if (action === "夹紧" || action === "松开") {
-    await setGripperVisual(action === "松开");
-    return;
-  }
-
-  if (action === "到取料位") {
-    const items = (trajectories?.teeth ?? stationConfig?.pick ?? []).map((item) => ({
-      id: item.id,
-      label: item.label
-    }));
-    const picked = await showChoiceDialog("选择刀齿编号", items);
-    if (picked == null) return;
-    selectedPickId = picked;
-    selectedPlaceId = picked;
-    await runProcess("到取料位", async () => {
-      const tooth = getTooth(picked);
-      if (tooth) {
-        await moveToWaypoint(getWaypoint(tooth, "pick_approach"));
-        return;
-      }
-      const record = stationConfig?.pick?.find((item) => item.id === picked);
-      if (record) await moveToJoints(poseFromRecord(record), 2200);
-    });
-    return;
-  }
-
-  if (action === "到装配位") {
-    const items = (trajectories?.teeth ?? stationConfig?.place ?? []).map((item) => ({
-      id: item.id,
-      label: item.label
-    }));
-    const picked = await showChoiceDialog("选择齿座编号", items);
-    if (picked == null) return;
-    selectedPlaceId = picked;
-    await runProcess("到装配位", async () => {
-      const tooth = getTooth(picked);
-      if (tooth) {
-        await moveToWaypoint(getWaypoint(tooth, "assemble_approach"));
-        return;
-      }
-      const record = stationConfig?.place?.find((item) => item.id === picked);
-      if (record) await moveToJoints(poseFromRecord(record), 2400);
-    });
-    return;
-  }
-
-  if (action === "识别刀齿") {
-    await runProcess("识别刀齿", async () => {
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    });
-    return;
-  }
-
-  if (action === "识别点位") {
-    await runProcess("识别点位", async () => {
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    });
-    return;
-  }
-
-  if (action === "夹紧工件") {
-    await runProcess("夹紧工件", async () => {
-      const pickId = selectedPickId ?? 1;
-      const tooth = getTooth(pickId);
-      if (tooth) {
-        await moveToWaypoint(getWaypoint(tooth, "pick"));
-        if (model !== currentModel) return;
-      }
-      await setGripperVisual(false);
-      if (model !== currentModel) return;
-      if (!carriedTooth && pickId >= 1 && pickId <= TOOTH_COUNT) {
-        const linkName = toothLinkName(pickId);
-        const obj = findRobotLink(linkName);
-        const joint = currentUrdfRobot?.joints?.[toothJointName(pickId)];
-        const onRack = obj && (
-          obj.parent === joint
-          || obj.parent?.urdfName === toothJointName(pickId)
-          || obj.parent?.name === toothJointName(pickId)
-          || obj.parent?.urdfName === "base_link"
-        );
-        if (onRack) {
-          const ok = attachToothToGripper(linkName);
-          setStatus(ok ? `已抓住刀齿${pickId}` : `夹紧了，但没找到刀齿${pickId}`);
-        }
-      }
-      if (tooth) {
-        await moveToWaypoint(getWaypoint(tooth, "pick_lift"));
-      }
-    });
-    return;
-  }
-
-  if (action === "启动装配") {
-    await runProcess("启动装配", async () => {
-      const tooth = getTooth(selectedPlaceId);
-      if (tooth) {
-        await moveToWaypoint(getWaypoint(tooth, "assemble"));
-      }
-    });
-    return;
-  }
-
-  if (action === "松开工件") {
-    await runProcess("松开工件", async () => {
-      if (carriedTooth) {
-        const id = carriedTooth.urdfName || carriedTooth.name || "";
-        detachCarriedTooth();
-        setStatus(`${id.replace("tooth_", "刀齿")}已留在当前位置`);
-      }
-      await setGripperVisual(true);
-      if (model !== currentModel) return;
-      const tooth = getTooth(selectedPlaceId);
-      if (tooth) {
-        await moveToWaypoint(getWaypoint(tooth, "assemble_retract"));
-      }
-    });
-    return;
-  }
-
-  if (action === "安全回位") {
-    debugPrint("----");
-    debugPrint("安全回位 → URDF home (q=0, rail=0)。墨斗 safe=(0,-1500,1000) 不是导出零位，不走 IK。");
-    await runProcess("安全回位", async () => {
-      await setGripperVisual(true);
-      if (model !== currentModel) return;
-      const home = { ...(stationConfig?.home ?? {}) };
-      await moveToJoints(home, 2000);
-      probeScene("after 安全回位");
-      updateProcessBar();
-    });
-  }
-}
-
-document.querySelectorAll("[data-action]").forEach((button) => {
-  button.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const action = button.getAttribute("data-action") || button.textContent.trim();
-    void handleAction(action);
-  });
-});
-
-document.querySelectorAll(".side-panel").forEach((panel) => {
-  panel.addEventListener("pointerdown", (event) => {
-    event.stopPropagation();
-  });
-});
-
+axesBtn.setAttribute("aria-pressed", "false");
 axesBtn.addEventListener("click", () => {
   axesVisible = !axesVisible;
   axesBtn.classList.toggle("active", axesVisible);
+  axesBtn.setAttribute("aria-pressed", String(axesVisible));
   updateAxesMode();
 });
 
-tcpToggleBtn?.addEventListener("click", (event) => {
-  event.stopPropagation();
-  console.log("[webview] tcpToggle clicked, listening=", tcpListening);
-  if (tcpListening) {
-    vscode.postMessage({ type: "stopTcp" });
-  } else {
-    vscode.postMessage({ type: "startTcp" });
-  }
-});
-
-viewerElement.addEventListener("dragenter", (event) => {
-  event.preventDefault();
-  dragDepth += 1;
-  viewerElement.classList.add("drag-active");
-  setStatus("松开以加载 GLB 或 URDF");
-});
-
-viewerElement.addEventListener("dragover", (event) => {
-  event.preventDefault();
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = "copy";
-  }
-});
-
-viewerElement.addEventListener("dragleave", (event) => {
-  event.preventDefault();
-  dragDepth = Math.max(dragDepth - 1, 0);
-  if (dragDepth === 0) {
-    viewerElement.classList.remove("drag-active");
-    setStatus(currentModel ? "模型已加载" : "未加载模型");
-  }
-});
-
-viewerElement.addEventListener("drop", async (event) => {
-  event.preventDefault();
+function clearDrop() {
   dragDepth = 0;
   viewerElement.classList.remove("drag-active");
-
-  const file = getFirstModelFile(event.dataTransfer?.files);
-  if (!file) {
-    setStatus("未找到 GLB 或 URDF 文件");
-    return;
-  }
-
-  await openModel({ fileName: file.name, file });
-});
-
-window.addEventListener("resize", () => {
-  resize();
-});
-
-if (typeof ResizeObserver === "function" && viewerElement) {
-  const viewerResize = new ResizeObserver(() => resize());
-  viewerResize.observe(viewerElement);
 }
 
-window.addEventListener("dragover", (event) => {
+viewerElement.addEventListener("dragenter", event => {
   event.preventDefault();
+  if (motion?.busy) return;
+  dragDepth++;
+  viewerElement.classList.add("drag-active");
 });
 
-window.addEventListener("drop", (event) => {
+viewerElement.addEventListener("dragover", event => {
   event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = motion?.busy ? "none" : "copy";
 });
 
-window.addEventListener("message", async (event) => {
-  console.log("message =", event.data);
-  const message = event.data;
+viewerElement.addEventListener("dragleave", () => {
+  if (--dragDepth <= 0) clearDrop();
+});
+
+viewerElement.addEventListener("drop", event => {
+  event.preventDefault();
+  clearDrop();
+  if (motion?.busy) return;
+  const file = getFirstModelFile(event.dataTransfer?.files);
+  if (file) void openModel({ fileName: file.name, file });
+  else setStatus("请选择 GLB 或 URDF 文件");
+});
+
+window.addEventListener("dragover", event => event.preventDefault());
+window.addEventListener("drop", event => event.preventDefault());
+window.addEventListener("resize", resize);
+new ResizeObserver(resize).observe(viewerElement);
+
+window.addEventListener("message", ({ data: message }) => {
   if (message.type === "loadModelUrl") {
-    await openModel(message);
-  } else if (message.type === "jointAngles") {
-    const angles = message.angles;
-    if (angles && typeof angles === "object") {
-      applyJointAngles(angles, message.source === "tcp");
-    }
-  } else if (message.type === "tcpStatus") {
-    console.log("[webview] tcpStatus:", message);
-    tcpConnected = !!message.connected;
-    tcpListening = !!message.listening;
-    updateTcpIndicator();
-    if (message.error) {
-      setStatus(`TCP error: ${message.error}`);
+    if (!motion?.busy) void openModel(message);
+  } else if (motion) {
+    motion.handle(message);
+    if (message.type === "step" || message.type === "motion") updateModelButtons();
+  } else if (message.type === "step") {
+    const { runId, index } = message;
+    vscode.postMessage({ type: "stepDone", runId, index, error: "请先加载装配工位" });
+  } else if (!loading && currentUrdfRobot && message.type === "jointAngles") {
+    // External URDF previews can receive joint data, but have no assembly cycle.
+    for (const [name, value] of Object.entries(message.angles)) {
+      if (Number.isFinite(value)) currentUrdfRobot.joints[name]?.setJointValue?.(value);
     }
   }
 });
 
-setProcessButtonsLocked(true);
 vscode.postMessage({ type: "viewerReady" });
 animate();
 
 function animate() {
   requestAnimationFrame(animate);
+  motion?.tick();
   marine.update();
   controls.update();
   renderer.render(scene, camera);
@@ -841,46 +184,45 @@ function resize() {
 }
 
 async function openModel(request) {
-  const { fileName, file, url, stationGlbUrl } = request;
-  if (!url && !file) {
-    setStatus("加载失败：未提供模型地址");
-    return;
-  }
-
+  const { fileName, file, stationGlbUrl } = request;
   const token = ++loadToken;
-  let lastFailedUrl = "";
-  setStatus(`正在加载 ${stationGlbUrl ? "工位 GLB" : fileName}…`);
+  const report = (state, message) => vscode.postMessage({ type: "modelState", state, fileName, message });
+  motion = null;
+  loading = true;
+  report("loading");
+  setStatus(`正在加载 ${stationGlbUrl ? "装配工位" : fileName}…`);
+  let loaded;
   try {
-    const { model, fallback } = await loadModel(request, (resource) => {
-      lastFailedUrl = resource;
-      console.error("[Three Model Viewer] Resource load failed:", resource);
-    });
+    loaded = await loadModel(request, resource => console.warn("[CutterFlow] 无法读取资源", resource));
+    const { model, fallback } = loaded;
     if (token !== loadToken) {
       disposeObject(model);
       return;
     }
     if (model.isURDFRobot) applyStationViewFrame(model);
+    const nextMotion = stationGlbUrl
+      ? new StationMotion(model, request.stationConfig, request.trajectories, message => vscode.postMessage(message))
+      : null;
     applyLoadedModel(model, request);
-
-    if (!currentUrdfRobot) {
-      setStatus(`已加载 ${fileName} · GLB 预览`);
-      return;
-    }
-    const format = fallback ? "备用 STL" : stationGlbUrl ? "工位 GLB" : "URDF";
-    const extra = trajectories?.teeth ? " · 轨迹已加载" : (stationConfig ? " · 工位点位已加载" : "");
-    const warning = file ? "（拖放可能缺少网格）" : "";
-    setStatus(`${format} 已加载 · ${countMovableJoints()} 个关节${extra}${warning}`);
-    const jaws = collectGripperJaws();
-    debugPrint(`夹爪 visuals A=${jaws.a.length} B=${jaws.b.length}`);
-    debugPrint(`TCP1 STOOL z=${Math.abs(trajectories?.tcp_to_j6_z_mm ?? 450)} mm (J6=TCP-R*(0,0,z))`);
-    debugPrint(`rail map zero=${stationConfig?.rail?.zero_mm} sign=${stationConfig?.rail?.sign}`);
-    debugPrint(`墨斗→URDF: p_rail = J1 + Rx90(p_cad)  J1=${fmt(modouPointToRail([0, 0, 0]))}`);
-    probeScene("q=0 after load");
+    motion = nextMotion;
+    setStatus("");
+    report(motion ? "station" : "file", fallback ? "已加载备用 STL 网格" : undefined);
+    motion?.report(true);
   } catch (error) {
     if (token !== loadToken) return;
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    setStatus(buildLoadErrorDetails(errorMessage, lastFailedUrl, Boolean(file)));
-    console.error("[Three Model Viewer] load failed", { fileName, url, error, lastFailedUrl });
+    if (loaded && currentModel !== loaded.model) disposeObject(loaded.model);
+    const reason = file && /\.urdf$/i.test(fileName)
+      ? "请使用打开模型按钮加载包含外部网格的 URDF"
+      : error instanceof Error ? error.message : String(error);
+    const message = `加载失败 · ${reason}`;
+    setStatus(message);
+    report("error", message);
+    console.error("[CutterFlow] 加载失败", error);
+  } finally {
+    if (token === loadToken) {
+      loading = false;
+      updateModelButtons();
+    }
   }
 }
 
@@ -892,31 +234,14 @@ function applyStationViewFrame(robot) {
 }
 
 function applyLoadedModel(model, request) {
-  cancelMotion();
-  gripperAnimToken++;
-  hideActionDialog();
   if (currentModel) {
     scene.remove(currentModel);
     disposeObject(currentModel);
   }
-
   jointAxesHelpers = [];
   originalMaterialProps.clear();
-  gripperJawBase.clear();
-  gripperClosedAmt = 0;
-  gripperOpen = true;
-  carriedTooth = null;
-  selectedPickId = selectedPlaceId = null;
-  currentProcess = "无";
   currentModel = model;
   currentUrdfRobot = model.isURDFRobot ? model : null;
-  stationConfig = request.stationConfig ?? null;
-  trajectories = request.trajectories ?? null;
-  for (const key of Object.keys(jointAngles)) delete jointAngles[key];
-  initJointState();
-  setProcessButtonsLocked(eStopLocked);
-  syncManualDisplays();
-  updateProcessBar();
 
   scene.add(currentModel);
   if (request.stationGlbUrl) {
@@ -982,171 +307,8 @@ function disposeObject(root) {
 }
 
 function setStatus(text) {
-  if (statusElement) {
-    statusElement.textContent = text;
-  }
-}
-
-// ── Joint control ──────────────────────────────────────────────────
-
-function applyJointAngles(angles) {
-  if (!currentUrdfRobot?.joints) return;
-
-  for (const [name, angle] of Object.entries(angles)) {
-    if (typeof angle !== "number") continue;
-    jointAngles[name] = angle;
-    const joint = currentUrdfRobot.joints[name];
-    if (joint) {
-      joint.setJointValue(angle);
-    }
-  }
-}
-
-const gripperJawBase = new Map();
-let gripperClosedAmt = 0;
-let gripperAnimToken = 0;
-
-function gripperLinkObject() {
-  return currentUrdfRobot?.links?.link_010
-    ?? currentUrdfRobot?.joints?.[jointMap().j6]?.children?.[0]
-    ?? null;
-}
-
-function findRobotLink(name) {
-  if (!currentUrdfRobot) return null;
-  if (currentUrdfRobot.links?.[name]) return currentUrdfRobot.links[name];
-  let found = null;
-  currentUrdfRobot.traverse((obj) => {
-    if (found) return;
-    if (obj.name === name || obj.urdfName === name) found = obj;
-  });
-  return found;
-}
-
-function attachToothToGripper(linkName) {
-  const tooth = findRobotLink(linkName);
-  const grip = gripperLinkObject();
-  if (!tooth || !grip) {
-    debugPrint(`attach tooth failed name=${linkName} tooth=${!!tooth} grip=${!!grip}`);
-    return false;
-  }
-  if (tooth.parent === grip) {
-    carriedTooth = tooth;
-    return true;
-  }
-  currentUrdfRobot.updateMatrixWorld(true);
-  grip.attach(tooth);
-  carriedTooth = tooth;
-  debugPrint(`${linkName} 已挂到夹爪`);
-  return true;
-}
-
-function detachCarriedTooth() {
-  const tooth = carriedTooth;
-  if (!tooth || !currentUrdfRobot) return false;
-  currentUrdfRobot.updateMatrixWorld(true);
-  currentUrdfRobot.attach(tooth);
-  carriedTooth = null;
-  debugPrint(`${tooth.urdfName || tooth.name} 已从夹爪放下`);
-  return true;
-}
-
-function collectGripperJaws() {
-  const jaws = { a: [], b: [] };
-  const link = gripperLinkObject();
-  if (!link) return jaws;
-  for (const child of link.children) {
-    const n = `${child.name || ""} ${child.urdfName || ""}`.toLowerCase();
-    if (n.includes("part_019")) jaws.a.push(child);
-    else if (n.includes("part_029")) jaws.b.push(child);
-  }
-  return jaws;
-}
-
-function gripperTravelM() {
-  const raw = stationConfig?.gripper?.closed;
-  if (typeof raw === "number" && raw > 0 && raw <= 0.2) return raw;
-  return 0.04;
-}
-
-function applyGripperClosedAmount(amount) {
-  gripperClosedAmt = amount;
-  const dist = gripperTravelM() * amount;
-  const apply = (obj, sign) => {
-    if (!gripperJawBase.has(obj.uuid)) {
-      gripperJawBase.set(obj.uuid, obj.position.clone());
-    }
-    const base = gripperJawBase.get(obj.uuid);
-    obj.position.set(base.x, base.y, base.z + sign * dist);
-  };
-  const jaws = collectGripperJaws();
-  jaws.a.forEach((obj) => apply(obj, -1));
-  jaws.b.forEach((obj) => apply(obj, 1));
-}
-
-function setGripperVisual(open, durationMs = 280) {
-  gripperOpen = !!open;
-  updateProcessBar();
-  const jaws = collectGripperJaws();
-  if (!jaws.a.length && !jaws.b.length) {
-    debugPrint("夹爪未找到 part_019/part_029，无法开合");
-    return Promise.resolve(false);
-  }
-  const target = open ? 0 : 1;
-  const start = gripperClosedAmt;
-  if (Math.abs(target - start) < 1e-6) {
-    applyGripperClosedAmount(target);
-    return Promise.resolve(true);
-  }
-  const token = ++gripperAnimToken;
-  const t0 = performance.now();
-  return new Promise((resolve) => {
-    const step = (now) => {
-      if (token !== gripperAnimToken) {
-        resolve(false);
-        return;
-      }
-      const u = Math.min(1, (now - t0) / Math.max(durationMs, 1));
-      const s = u * u * (3 - 2 * u);
-      applyGripperClosedAmount(start + (target - start) * s);
-      if (u < 1) requestAnimationFrame(step);
-      else resolve(true);
-    };
-    requestAnimationFrame(step);
-  });
-}
-
-function updateTcpIndicator() {
-  if (!tcpIndicator || !tcpLabel || !tcpToggleBtn) return;
-
-  tcpIndicator.classList.toggle("connected", tcpConnected || tcpListening);
-  tcpIndicator.classList.toggle("disconnected", !tcpConnected && !tcpListening);
-
-  if (tcpConnected) {
-    tcpLabel.textContent = "通讯已连接";
-    tcpToggleBtn.textContent = "停止通讯";
-  } else if (tcpListening) {
-    tcpLabel.textContent = "通讯监听中";
-    tcpToggleBtn.textContent = "停止通讯";
-  } else {
-    tcpLabel.textContent = "通讯未启动";
-    tcpToggleBtn.textContent = "启动通讯";
-  }
-}
-
-function countMovableJoints() {
-  const joints = currentUrdfRobot?.joints;
-  if (!joints) return 0;
-  return Object.values(joints).filter((joint) => joint?.jointType !== "fixed").length;
-}
-
-function initJointState() {
-  const joints = currentUrdfRobot?.joints;
-  if (!joints) return;
-  for (const [name, joint] of Object.entries(joints)) {
-    if (joint?.jointType === "fixed") continue;
-    jointAngles[name] = 0;
-  }
+  statusElement.textContent = text;
+  statusElement.hidden = !text;
 }
 
 function updateAxesMode() {
@@ -1206,20 +368,4 @@ function updateAxesMode() {
     });
     originalMaterialProps.clear();
   }
-}
-
-function buildLoadErrorDetails(errorMessage, lastFailedUrl, dropped) {
-  if (errorMessage.includes("Failed to fetch")) {
-    if (lastFailedUrl) {
-      return `Load failed: Failed to fetch resource ${lastFailedUrl}`;
-    }
-
-    if (dropped) {
-      return "Load failed: Failed to fetch. Drag-drop model may reference external textures/buffers; use Open button from the same folder.";
-    }
-
-    return "Load failed: Failed to fetch. Resource path is blocked or missing.";
-  }
-
-  return `Load failed: ${errorMessage}`;
 }

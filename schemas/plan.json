@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CutterFlow · 铰刀刀齿装配工艺包",
+  "description": "仿真流程配置。每组刀齿和齿座依次执行同一套工序。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "speed", "jobs", "routine"],
+  "properties": {
+    "version": {
+      "description": "配置格式版本。",
+      "const": 1
+    },
+    "speed": {
+      "description": "仿真播放倍率，1 表示原速。",
+      "type": "number",
+      "enum": [0.5, 1, 2, 4],
+      "default": 1
+    },
+    "jobs": {
+      "description": "按装配顺序填写 1 至 9 组任务。每颗刀齿和每个齿座只能使用一次。",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 9,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "required": ["pick", "place"],
+        "additionalProperties": false,
+        "properties": {
+          "pick": {
+            "description": "料架上的刀齿编号，范围为 1 至 9。",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9
+          },
+          "place": {
+            "description": "铰刀上的目标齿座编号，范围为 1 至 9。",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9
+          }
+        }
+      }
+    },
+    "routine": {
+      "description": "每组依次执行取料、夹紧、转运、装配、松开和回位。可在取料后识别刀齿，在转运后识别齿座，或在任意位置插入等待。",
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "description": "本步执行的仿真动作。",
+            "type": "string",
+            "enum": ["approach", "inspectTooth", "grip", "transfer", "inspectSeat", "assemble", "release", "home", "wait"],
+            "enumDescriptions": ["到取料位", "识别刀齿", "夹紧并提起刀齿", "到装配位", "识别齿座点位", "装配刀齿", "松开并撤离", "安全回位", "等待"]
+          },
+          "ms": {
+            "description": "识别或等待的时长，单位为毫秒。其余动作无需填写。",
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 60000,
+            "default": 700
+          }
+        },
+        "if": { "properties": { "action": { "enum": ["inspectTooth", "inspectSeat", "wait"] } } },
+        "then": { "required": ["ms"] },
+        "else": { "not": { "required": ["ms"] } }
+      }
+    }
+  }
+}

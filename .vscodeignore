@@ -3,6 +3,11 @@
 src/**
 out/**
 !out/extension.js
+!out/flow.js
+!out/views.js
+!out/files.js
+!out/models.js
+!out/telemetry.js
 docs/**
 tools/**
 tests/**

@@ -1,0 +1,70 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+body {
+  color-scheme: dark;
+  --bg: var(--vscode-sideBar-background, #1d2024);
+  --ink: color-mix(in srgb, var(--vscode-foreground, #ddd) 55%, white);
+  --secondary: color-mix(in srgb, var(--ink) 72%, var(--bg));
+  --line: color-mix(in srgb, var(--ink) 12%, transparent);
+  --field: color-mix(in srgb, var(--ink) 6%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 11%, transparent);
+  --rim: color-mix(in srgb, var(--ink) 18%, transparent);
+  --tint: #65dccf;
+  --contrast: #092d2b;
+  --alert: #ff9595;
+  --warn: #ffcc7f;
+  --pad: clamp(12px, 5.2vw, 20px);
+  color: var(--ink);
+  background: var(--bg);
+  font: 13px/1.5 var(--vscode-font-family, "Segoe UI", sans-serif);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+}
+body.vscode-light, body.vscode-high-contrast-light {
+  color-scheme: light;
+  --ink: color-mix(in srgb, var(--vscode-foreground, #333) 72%, black);
+  --tint: #006d65;
+  --contrast: white;
+  --alert: #b52529;
+  --warn: #874c00;
+}
+body.vscode-high-contrast, body.vscode-high-contrast-light {
+  --line: var(--ink);
+  --rim: var(--ink);
+  --secondary: var(--ink);
+}
+h1,h2,h3,p,ol,ul,fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+h1,h2,h3,strong { font-weight: 600; }
+h1 { font-size: 17px; }
+h2 { font-size: 13px; }
+p, small { color: var(--secondary); font-size: 12px; }
+svg { flex: none; vertical-align: middle; }
+button, input, select {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 7px;
+  min-width: 0;
+  height: 32px;
+  transition: background-color .14s, color .14s, transform .14s;
+}
+button,select { cursor: pointer; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+button:enabled:hover, select:enabled:hover, input:enabled:hover { background-color: var(--hover); }
+button:enabled:active { transform: scale(.96); }
+button:disabled, select:disabled, input:disabled { color: var(--secondary); cursor: default; }
+input, select, .field { background: var(--field); border-color: var(--line); }
+button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, var(--tint)); outline-offset: -1px;
+}
+.row { display: flex; align-items: center; gap: 8px; }
+.between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+[data-phase="paused"] { --signal: var(--warn); }
+[data-phase="running"], [data-phase="done"] { --signal: var(--tint); }
+[data-phase="error"], [data-phase="estop"] { --signal: var(--alert); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

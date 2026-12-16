@@ -1,33 +1,159 @@
 {
-  "name": "three-model-viewer",
-  "displayName": "Three Model Viewer",
-  "description": "Preview GLB and URDF models and simulate the EFORT cutter-tooth station on a dredger.",
-  "version": "0.0.34",
+  "name": "cutterflow",
+  "displayName": "CutterFlow",
+  "icon": "media/icon.png",
+  "description": "铰刀刀齿装配工艺包 · 编排装配流程，仿真 EFORT 机械臂，监控工序并导出 PGM。",
+  "version": "0.1.0",
   "publisher": "localdev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thinkexist1989/3d_viewer_extension.git"
+  },
   "engines": {
-    "vscode": "^1.77.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "Other"
   ],
   "main": "./out/extension.js",
-  "activationEvents": [
-    "onCommand:threeModelViewer.openViewer"
-  ],
+  "activationEvents": [],
   "contributes": {
     "commands": [
       {
-        "command": "threeModelViewer.openViewer",
-        "title": "Three Model Viewer: Open Viewer"
+        "command": "cutterflow.open",
+        "category": "CutterFlow",
+        "title": "打开铰刀刀齿装配工艺包",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "cutterflow.load",
+        "category": "CutterFlow",
+        "title": "载入流程配置",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "cutterflow.save",
+        "category": "CutterFlow",
+        "title": "保存流程配置",
+        "icon": "$(save)"
+      },
+      {
+        "command": "cutterflow.export",
+        "category": "CutterFlow",
+        "title": "生成仿真程序 (.pgm)",
+        "icon": "$(export)"
+      },
+      {
+        "command": "cutterflow.showMonitor",
+        "category": "CutterFlow",
+        "title": "显示运行状态",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "cutterflow.showControls",
+        "category": "CutterFlow",
+        "title": "显示工艺配置",
+        "icon": "$(settings-gear)"
+      }
+    ],
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "cutterflow",
+          "title": "CutterFlow",
+          "icon": "media/cutter.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "cutterflow-monitor",
+          "title": "装配流程",
+          "icon": "media/cutter.svg"
+        }
+      ]
+    },
+    "views": {
+      "cutterflow": [
+        {
+          "id": "cutterflow.controls",
+          "type": "webview",
+          "name": "工艺配置",
+          "icon": "media/cutter.svg",
+          "contextualTitle": "CutterFlow"
+        }
+      ],
+      "cutterflow-monitor": [
+        {
+          "id": "cutterflow.monitor",
+          "type": "webview",
+          "name": "装配流程",
+          "icon": "media/cutter.svg",
+          "contextualTitle": "CutterFlow"
+        }
+      ],
+      "explorer": [
+        {
+          "id": "cutterflow.files",
+          "name": "CutterFlow · 工艺文件",
+          "when": "cutterflow.opened",
+          "icon": "media/cutter.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "cutterflow.files",
+        "contents": "保存配置或生成仿真程序后，可在此查看工作区内的工艺文件。\n[保存流程配置](command:cutterflow.save)\n[生成仿真程序](command:cutterflow.export)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "cutterflow.save",
+          "when": "view == cutterflow.files",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cutterflow.export",
+          "when": "view == cutterflow.files",
+          "group": "navigation@2"
+        },
+        {
+          "command": "cutterflow.showControls",
+          "when": "view == cutterflow.monitor",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "cutterflow.load",
+          "when": "view == cutterflow.files && viewItem == cutterflow.config",
+          "group": "inline"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "cutterflow.load",
+          "when": "resourceFilename =~ /\\.cutterflow\\.json$/",
+          "group": "2_workspace"
+        }
+      ]
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": "*.cutterflow.json",
+        "url": "./schemas/plan.json"
       }
     ],
     "configuration": {
-      "title": "Three Model Viewer",
+      "title": "CutterFlow",
       "properties": {
-        "threeModelViewer.tcpPort": {
-          "type": "number",
+        "cutterflow.tcpPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
           "default": 50051,
-          "description": "TCP port for receiving joint angles from external programs (e.g. C++ controller)"
+          "description": "手动调试时接收关节数据的 TCP 端口。仅在主动开启监听时使用。"
         }
       }
     }
@@ -35,7 +161,7 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "test": "node tests/station.mjs",
+    "test": "npm run compile && node --test tests/flow.cjs && node tests/station.mjs",
     "watch": "tsc -watch -p ./",
     "release": "node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));const v=p.version.split('.');v[2]=String(Number(v[2])+1);p.version=v.join('.');fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n');console.log('Version bumped to '+p.version)\" && npx vsce package --allow-missing-repository"
   },

@@ -113,7 +113,8 @@ export function createMarineScene({ scene, renderer, camera, controls, grid }) {
     camera.updateProjectionMatrix();
     controls.target.copy(wide ? new THREE.Vector3(-33, 0, 4.8) : focus);
     aimLight(controls.target, wide ? 49 : 8);
-    const offset = wide ? new THREE.Vector3(60, 79, 32) : new THREE.Vector3(-5.57, 5.16, 2.15);
+    // Look down the rack from the open deck so the ladder does not mask the clamp.
+    const offset = wide ? new THREE.Vector3(60, 79, 32) : new THREE.Vector3(4.48, 5.45, 3.88);
     offset.multiplyScalar(framingScale(camera.aspect));
     camera.position.copy(controls.target).add(offset);
     controls.update();
