@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { initialPlan, parsePlan, compilePlan, program, Runner } = require("../out/flow.js");
 const example = require("../examples/standard.cutterflow.json");
+const full = require("../examples/full.cutterflow.json");
 const schema = require("../schemas/plan.json");
 
 test("the example, editor suggestions and default cycle agree", () => {
@@ -12,9 +13,15 @@ test("the example, editor suggestions and default cycle agree", () => {
     [...routine.map(op => op.action), "wait"]);
   const steps = compilePlan(plan);
   assert.equal(steps.length, 16);
-  assert.deepEqual(steps[0], { action: "approach", pick: 1, place: 1 });
-  assert.deepEqual(steps[8], { action: "approach", pick: 2, place: 2 });
-  assert.deepEqual(steps[15], { action: "home", pick: 2, place: 2 });
+  assert.deepEqual(steps[0], { action: "approach", row: 1, pick: 1, place: 1 });
+  assert.deepEqual(steps[7], { action: "home", row: 1, pick: 1, place: 1, next: { row: 1, place: 2 } });
+  assert.deepEqual(steps[8], { action: "approach", row: 1, pick: 2, place: 2 });
+  assert.deepEqual(steps[15], { action: "home", row: 1, pick: 2, place: 2 });
+  const { rows, ...legacy } = example;
+  assert.deepEqual(rows, [1]);
+  assert.deepEqual(initialPlan().rows, schema.properties.rows.default);
+  assert.deepEqual(parsePlan(legacy), plan);
+  assert.deepEqual(compilePlan(legacy), steps);
 });
 
 test("export preserves order, independent seat numbers and dwell times", () => {
@@ -26,10 +33,83 @@ test("export preserves order, independent seat numbers and dwell times", () => {
   assert.match(lines[0], /CutterFlow SIM 1/);
   assert.match(lines[1], /仿真/);
   assert.equal(lines[2], "SPEED 0.5");
-  const cycle = ["  APPROACH", "  INSPECT_TOOTH 700 MS", "  WAIT 1250 MS", "  GRIP",
-    "  TRANSFER", "  INSPECT_SEAT 700 MS", "  ASSEMBLE", "  RELEASE", "  HOME", "END_JOB"];
-  assert.deepEqual(lines.slice(3), ["", "JOB PICK 9 PLACE 1", ...cycle,
-    "", "JOB PICK 1 PLACE 9", ...cycle, "END"]);
+  const cycle = ["  INSPECT_TOOTH 700 MS", "  WAIT 1250 MS", "  GRIP",
+    "  TRANSFER", "  INSPECT_SEAT 700 MS", "  ASSEMBLE", "  RELEASE", "  HOME"];
+  assert.deepEqual(lines.slice(3), [
+    "", "JOB PICK 9 PLACE 1 ROW 1", "  APPROACH WITH INDEX ROW 1 PLACE 1", ...cycle, "  INDEX ROW 1 PLACE 9", "END_JOB",
+    "", "JOB PICK 1 PLACE 9 ROW 1", "  APPROACH", ...cycle, "  PRESENT ROW 1", "END_JOB", "END"
+  ]);
+});
+
+test("rows are nonempty, distinct and each must accommodate a selected seat", () => {
+  for (const rows of [null, 1, [], [1, 1], [2, 4, 2], [0], [7], [1.5], ["3"], [1, 2, 3, 4, 5, 6, 1]]) {
+    assert.throws(() => parsePlan({ ...example, rows }), JSON.stringify(rows));
+  }
+  const jobs = [{ pick: 1, place: 9 }];
+  for (const row of [2, 4, 6]) {
+    assert.throws(() => parsePlan({ ...example, rows: [row], jobs }), /只有 8 个齿座/);
+    assert.throws(() => parsePlan({ ...example, rows: [5, row], jobs }), /只有 8 个齿座/);
+  }
+  assert.deepEqual(parsePlan({ ...example, rows: [3, 5, 1], jobs }).jobs, jobs);
+});
+
+test("indexing follows physical task order, even across skipped seats and leading/trailing waits", () => {
+  const wait = { action: "wait", ms: 100 };
+  const plan = parsePlan({
+    ...example, rows: [5, 2, 4, 1],
+    jobs: [{ pick: 1, place: 9 }, { pick: 9, place: 7 }],
+    routine: [wait, ...example.routine, wait]
+  });
+  const tasks = [
+    { row: 5, pick: 1, place: 9 }, { row: 5, pick: 9, place: 7 },
+    { row: 2, pick: 9, place: 7 }, { row: 4, pick: 9, place: 7 },
+    { row: 1, pick: 1, place: 9 }, { row: 1, pick: 9, place: 7 }
+  ];
+  const runner = new Runner(initialPlan(), () => {});
+  runner.configure(plan);
+  assert.deepEqual(runner.state.tasks, tasks);
+  const steps = compilePlan(plan);
+  assert.equal(steps.length, 60);
+  assert.deepEqual(steps.filter(s => s.refill).map(s => [s.action, s.row, s.place]),
+    [["approach", 2, 7], ["approach", 4, 7], ["approach", 1, 9]]);
+  assert.deepEqual(steps.filter(s => s.next).map(s => [s.action, s.next.row, s.next.place]),
+    tasks.slice(1).map(t => ["home", t.row, t.place]));
+  const pgm = program(plan);
+  assert.match(pgm, /WAIT 100 MS\n  APPROACH WITH INDEX ROW 5 PLACE 9/);
+  assert.match(pgm, /HOME\n  INDEX ROW 2 PLACE 7\n  WAIT 100 MS\nEND_JOB/);
+  assert.equal(pgm.match(/REFILL_RACK\n  APPROACH/g).length, 3);
+  assert.match(pgm, /HOME\n  PRESENT ROW 1\n  WAIT 100 MS\nEND_JOB\nEND\n$/);
+});
+
+test("a full six-row run completes 51 jobs with five rack refills in 408 steps", () => {
+  const plan = parsePlan(full);
+  const sent = [];
+  const runner = new Runner(plan, msg => sent.push(msg));
+  const { blades } = require("../models/station/station.json").cutter;
+  const cadCounts = Array.from({ length: 6 }, (_, i) => blades[i % blades.length].length);
+  assert.deepEqual(runner.state.capacities, cadCounts);
+  const tasks = [9, 8, 9, 8, 9, 8].flatMap((count, r) =>
+    Array.from({ length: count }, (_, i) => ({ row: r + 1, pick: i + 1, place: i + 1 })));
+  assert.deepEqual(runner.state.tasks, tasks);
+  runner.start();
+  for (let i = 0; i < 408; i++) {
+    const { index, runId, step } = sent[i];
+    assert.equal(index, i);
+    const t = Math.floor(i / 8);
+    const expected = { ...tasks[t], ...plan.routine[i % 8] };
+    if (i % 8 === 0 && i > 0 && tasks[t].place === 1) expected.refill = true;
+    if (i % 8 === 7 && i < 407) expected.next = { row: tasks[t + 1].row, place: tasks[t + 1].place };
+    assert.deepEqual(step, expected);
+    runner.acknowledge(runId, index);
+  }
+  assert.equal(runner.state.completed, 408);
+  assert.equal(runner.state.finishedAt.length, 408);
+  assert.equal(runner.state.phase, "done");
+  assert.equal(sent.at(-1).command, "stop");
+  const pgm = program(plan);
+  assert.equal(pgm.match(/REFILL_RACK/g).length, 5);
+  assert.equal(pgm.match(/INDEX ROW/g).length, 51);
+  assert.match(pgm, /PRESENT ROW 6\nEND_JOB\nEND\n$/);
 });
 
 test("only supported speeds and unique, in-range slots are accepted", () => {

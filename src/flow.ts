@@ -5,13 +5,17 @@ export const operations = [
 export type Action = typeof operations[number] | "wait";
 export interface Operation { action: Action; ms?: number }
 export interface Job { pick: number; place: number }
-export interface Plan { version: 1; speed: number; jobs: Job[]; routine: Operation[] }
-export interface Step extends Operation, Job {}
+export interface Plan { version: 1; speed: number; rows?: number[]; jobs: Job[]; routine: Operation[] }
+export interface Task extends Job { row: number }
+export interface Step extends Operation, Task { refill?: true; next?: { row: number; place: number } }
 export type Phase = "idle" | "running" | "paused" | "stopped" | "done" | "error" | "estop";
+
+// Physical seat count on each of the six cutter blades, in CAD row order.
+const seats = [9, 8, 9, 8, 9, 8] as const;
 
 export function initialPlan(): Plan {
   return {
-    version: 1, speed: 1, jobs: [{ pick: 1, place: 1 }],
+    version: 1, speed: 1, rows: [1], jobs: [{ pick: 1, place: 1 }],
     routine: operations.map(action => action.startsWith("inspect") ? { action, ms: 700 } : { action })
   };
 }
@@ -25,9 +29,14 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
 }
 
 export function parsePlan(value: unknown): Plan {
-  const { version, speed, jobs, routine } = object(value, ["version", "speed", "jobs", "routine"]);
+  const { version, speed, rows = [1], jobs, routine } = object(value, ["version", "speed", "rows", "jobs", "routine"]);
   if (version !== 1) throw new Error("只支持版本 1 的 CutterFlow 配置");
   if (typeof speed !== "number" || ![0.5, 1, 2, 4].includes(speed)) throw new Error("仿真倍率无效");
+  if (!Array.isArray(rows) || !rows.length || rows.length > seats.length ||
+      rows.some(row => !Number.isInteger(row) || row < 1 || row > seats.length)) {
+    throw new Error("请选择 1 至 6 排，排号应为 1 至 6 的整数");
+  }
+  if (new Set(rows).size !== rows.length) throw new Error("同一排只能选择一次");
   if (!Array.isArray(jobs) || jobs.length < 1 || jobs.length > 9) throw new Error("请选择 1 至 9 颗刀齿");
   const parseSlot = (id: unknown, slots: Set<number>, name: string) => {
     if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 9) throw new Error(`${name}应为 1 至 9`);
@@ -40,6 +49,12 @@ export function parsePlan(value: unknown): Plan {
     const job = object(item, ["pick", "place"]);
     return { pick: parseSlot(job.pick, picks, "刀齿"), place: parseSlot(job.place, places, "齿座") };
   });
+  for (const row of rows) {
+    const count = seats[row - 1];
+    if (!pairs.some(job => job.place <= count)) {
+      throw new Error(`第 ${row} 排只有 ${count} 个齿座，请至少配置一个可用齿座`);
+    }
+  }
   if (!Array.isArray(routine) || routine.length < 6 || routine.length > 24) throw new Error("每组应包含 6 至 24 个步骤");
   // Preserve the physical sequence. Only inspections and dwell times are optional.
   let next = 0;
@@ -59,11 +74,27 @@ export function parsePlan(value: unknown): Plan {
     return { action: action as Action };
   });
   if (next !== operations.length) throw new Error("工序不完整，最后应安全回位");
-  return { version, speed, jobs: pairs, routine: sequence };
+  return { version, speed, rows: [...rows], jobs: pairs, routine: sequence };
+}
+
+// Compile the physical task list before linking steps. A skipped ninth seat must
+// never become a target for indexing, even when it heads the next row's jobs.
+function compile(plan: Plan) {
+  const tasks = (plan.rows ?? [1]).flatMap(row => plan.jobs
+    .filter(job => job.place <= seats[row - 1])
+    .map(job => ({ row, ...job })));
+  const steps = tasks.flatMap((task, i) => plan.routine.map(operation => {
+    const step: Step = { ...task, ...operation };
+    if (step.action === "approach" && i > 0 && task.row !== tasks[i - 1].row) step.refill = true;
+    const next = tasks[i + 1];
+    if (step.action === "home" && next) step.next = { row: next.row, place: next.place };
+    return step;
+  }));
+  return { tasks, steps };
 }
 
 export function compilePlan(plan: Plan): Step[] {
-  return plan.jobs.flatMap(job => plan.routine.map(operation => ({ ...job, ...operation })));
+  return compile(plan).steps;
 }
 
 export function program(plan: Plan): string {
@@ -72,12 +103,17 @@ export function program(plan: Plan): string {
     "# 仅供仿真与工序核对，禁止直接下发控制器",
     `SPEED ${plan.speed}`
   ];
-  for (const { pick, place } of plan.jobs) {
-    lines.push("", `JOB PICK ${pick} PLACE ${place}`);
-    for (const { action, ms } of plan.routine) {
-      lines.push(`  ${action.replace(/([A-Z])/g, "_$1").toUpperCase()}${ms ? " " + ms + " MS" : ""}`);
+  const cycle = plan.routine.length;
+  for (const [i, step] of compilePlan(plan).entries()) {
+    const { row, pick, place, action, ms, refill, next } = step;
+    if (i % cycle === 0) lines.push("", `JOB PICK ${pick} PLACE ${place} ROW ${row}`);
+    if (refill) lines.push("  REFILL_RACK");
+    const index = i < cycle && action === "approach" ? ` WITH INDEX ROW ${row} PLACE ${place}` : "";
+    lines.push(`  ${action.replace(/([A-Z])/g, "_$1").toUpperCase()}${ms ? " " + ms + " MS" : ""}${index}`);
+    if (action === "home") {
+      lines.push(next ? `  INDEX ROW ${next.row} PLACE ${next.place}` : `  PRESENT ROW ${row}`);
     }
-    lines.push("END_JOB");
+    if (i % cycle === cycle - 1) lines.push("END_JOB");
   }
   return [...lines, "END", ""].join("\n");
 }
@@ -97,24 +133,24 @@ export class Runner {
   private started = 0;
   private elapsed = 0;
   private finishedAt: number[] = [];
-  private steps: Step[];
+  private compiled: { tasks: Task[]; steps: Step[] };
 
   constructor(private plan: Plan, private send: (message: MotionMessage) => void) {
-    this.steps = compilePlan(plan);
+    this.compiled = compile(plan);
   }
 
   get active() { return this.phase === "running" || this.phase === "paused"; }
   get locked() { return this.phase === "estop"; }
   get state() {
     const elapsedMs = this.elapsed + (this.phase === "running" ? Date.now() - this.started : 0);
-    return { plan: this.plan, phase: this.phase, completed: this.completed, reason: this.reason,
-      finishedAt: this.finishedAt, elapsedMs };
+    return { plan: this.plan, tasks: this.compiled.tasks, capacities: seats, phase: this.phase,
+      completed: this.completed, reason: this.reason, finishedAt: this.finishedAt, elapsedMs };
   }
 
   configure(plan: Plan) {
     if (this.active || this.locked) return;
     this.plan = plan;
-    this.steps = compilePlan(plan);
+    this.compiled = compile(plan);
     this.clear();
   }
 
@@ -128,7 +164,7 @@ export class Runner {
 
   private dispatch() {
     this.pending = true;
-    this.send({ type: "step", runId: this.runId, index: this.completed, speed: this.plan.speed, step: this.steps[this.completed] });
+    this.send({ type: "step", runId: this.runId, index: this.completed, speed: this.plan.speed, step: this.compiled.steps[this.completed] });
   }
 
   start() {
@@ -167,7 +203,7 @@ export class Runner {
     if (error) return this.stop("error", error);
     this.finishedAt.push(this.state.elapsedMs);
     this.completed++;
-    if (this.completed === this.steps.length) return this.stop("done");
+    if (this.completed === this.compiled.steps.length) return this.stop("done");
     if (this.phase === "running") this.dispatch();
   }
 

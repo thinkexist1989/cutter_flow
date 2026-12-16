@@ -5,6 +5,7 @@ import { parseDocument } from "htmlparser2";
 import * as T from "three";
 import { loadModel } from "../media/modelLoader.js";
 import { StationMotion } from "../media/motion.js";
+import { compilePlan, parsePlan } from "../out/flow.js";
 
 // Minimal DOM surface used by URDFLoader.
 globalThis.Document = class {};
@@ -138,8 +139,8 @@ function testMotion(robot) {
   });
   let runId = 1;
   const motion = command => sim.handle({ type: "motion", command, runId });
-  const step = (index, action, pick = 4, place = pick, speed = 1) => {
-    sim.handle({ type: "step", index, runId, speed, step: { action, pick, place, ms: 700 } });
+  const step = (index, action, pick = 4, place = pick, speed = 1, next) => {
+    sim.handle({ type: "step", index, runId, speed, step: { action, pick, place, ms: 700, next } });
     return performance.now();
   };
   const rail = robot.joints[config.joints.rail];
@@ -148,12 +149,15 @@ function testMotion(robot) {
   const t = step(0, "approach");
   sim.tick(t + 700);
   const intermediate = rail.angle;
+  const angle = sim.cutter.angle;
+  assert(angle < 0 && telemetry.indexing);
   assert(intermediate > 0 && intermediate < 1.14);
   motion("pause");
   sim.handle({ type: "manual", action: "导轨 +" });
   sim.handle({ type: "jointAngles", angles: { [config.joints.rail]: 2 } });
   sim.tick(t + 10000);
   assert.equal(intermediate, rail.angle);
+  assert.equal(angle, sim.cutter.angle);
   assert.equal(done.length, 0);
   motion("resume");
   sim.tick(performance.now() + 80);
@@ -203,7 +207,8 @@ function testMotion(robot) {
     const tooth = robot.links["tooth_" + pick];
     for (const action of actions) {
       const index = done.length;
-      const start = step(index, action, pick, place, 4);
+      const next = action === "home" && place > 1 ? { row: 1, place: place - 1 } : undefined;
+      const start = step(index, action, pick, place, 4, next);
       for (let i = 1; i <= 20 && done.length === index; i++) sim.tick(start + i * 100);
       assert.equal(done.length, index + 1);
       assert.equal(done[index].index, index);
@@ -219,11 +224,13 @@ function testMotion(robot) {
       if (action === "transfer") {
         assert.equal(tooth.parent, robot.links.link_010);
         assert.equal(telemetry.gripperOpen, false);
-        const target = trajectories.teeth[place - 1].waypoints.find(wp => wp.name === "assemble_approach");
-        assert(Math.abs(telemetry.railMm - target.rail_mm) < 1e-6);
+        assert(telemetry.railMm >= 0 && telemetry.railMm <= 2600);
+        assert(Math.abs(sim.cutter.angle - sim.cutter.seat({place}).angle) < 1e-6);
       }
       if (action === "release") {
-        assert.equal(tooth.parent, robot);
+        assert.equal(tooth.parent, sim.cutter.hub);
+        assert.equal(sim.cutter.installed.get(`1/${place}`), tooth);
+        assert.equal(telemetry.installed, pick);
         assert.equal(telemetry.gripperOpen, true);
       }
     }
@@ -234,4 +241,121 @@ function testMotion(robot) {
   motion("stop");
   motion("reset");
   console.log("PASS motion, pause, resume, stop, reset, 72-step pick/place sequence");
+  testCutter(sim);
+}
+
+// Independent of the plan and station.json: recover the 51 tongue datums from
+// the original CAD mesh. The side face has a 200 mm edge and 24,195 mm² area.
+function cadSockets() {
+  const pos = ref.visual.part_004_visual_11.children[0].geometry.attributes.position;
+  const vertex = i => new T.Vector3().fromBufferAttribute(pos, i);
+  const sockets = [];
+  for (let i = 0; i < pos.count; i += 3) {
+    const triangle = new T.Triangle(vertex(i), vertex(i + 1), vertex(i + 2));
+    if (Math.abs(triangle.getArea() - 24195) > 1) continue;
+    const pts = [triangle.a, triangle.b, triangle.c];
+    const a = pts.findIndex((p, j) => Math.abs(p.distanceTo(pts[(j + 1) % 3]) - 200) < 0.01);
+    assert(a >= 0);
+    const b = (a + 1) % 3;
+    const x = triangle.getNormal(new T.Vector3());
+    const y = pts[b].clone().sub(pts[a]).normalize();
+    if (y.y < 0) y.negate();
+    const z = x.clone().cross(y);
+    const base = pts[a].clone().lerp(pts[b], .5).addScaledVector(x, -15).addScaledVector(z, -174);
+    sockets.push({ base: base.multiplyScalar(.001), z });
+  }
+  assert.equal(sockets.length, 51);
+  return sockets;
+}
+
+function testCutter(sim) {
+  const { robot, cutter } = sim;
+  const head = robot.visual.part_004_visual_11;
+  const support = robot.visual.part_001_visual_12;
+  const fixed = support.matrixWorld.clone();
+  const plan = parsePlan(JSON.parse(fs.readFileSync("examples/full.cutterflow.json")));
+  const steps = compilePlan(plan);
+  const base = tooth => new T.Vector3(-5.3245, -1.375, 3.756317).applyMatrix4(tooth.matrixWorld);
+  const remaining = cadSockets();
+  const runId = 100;
+  const command = command => sim.handle({ type: "motion", command, runId });
+  let completed = 0, previous, beforeRelease, error = 0;
+  sim.post = msg => {
+    if (msg.type !== "stepDone") return;
+    assert.equal(msg.error, undefined);
+    assert.equal(msg.index, completed++);
+  };
+  for (const [index, step] of steps.entries()) {
+    const { row, place, action } = step;
+    sim.handle({ type: "step", runId, step, index, speed: 4 });
+    const tooth = sim.rack.get(step.pick).tooth;
+    let now = performance.now();
+    if (step.refill) {
+      assert([...sim.rack.values()].every(slot => slot.tooth.parent === slot.parent));
+      assert.equal(cutter.installed.size, index / plan.routine.length);
+    }
+    if (action === "home" && row === 1 && place === 5) {
+      sim.tick(now + 510);
+      sim.tick(now + 610);
+      assert(sim.job.phase.indexing);
+      command("pause");
+      const stopped = cutter.angle;
+      sim.tick(now + 9000);
+      assert.equal(stopped, cutter.angle);
+      assert.equal(completed, index);
+      command("resume");
+      now = performance.now();
+    }
+    for (let i = 1; i <= 30 && completed === index; i++) sim.tick(now + 100 * i);
+    assert.equal(completed, index + 1);
+    robot.updateMatrixWorld(true);
+    assert(support.matrixWorld.equals(fixed), "spindle support must not turn");
+    if (action === "transfer") {
+      assert(Math.abs(T.MathUtils.radToDeg(sim.arm[5].angle)) < 230, "limit J6 return travel");
+    }
+    if (action === "assemble") {
+      assert.equal(tooth.parent, sim.gripper);
+      beforeRelease = base(tooth);
+      if (place > 1) {
+        const turn = T.MathUtils.radToDeg(previous - cutter.angle);
+        assert(turn > 6 && turn < 19, `unexpected jump at ${row}/${place}: ${turn}°`);
+      }
+      previous = cutter.angle;
+      assert(Math.abs(T.MathUtils.radToDeg(sim.arm[4].angle)) > 35, "wrist should remain bent");
+    }
+    if (action === "release") {
+      error = Math.max(error, beforeRelease.distanceTo(base(tooth)));
+      assert(error < .00015, "release must not snap the tooth onto its seat");
+      assert.equal(cutter.installed.get(`${row}/${place}`), tooth);
+      const local = head.matrixWorld.clone().invert().multiply(tooth.matrixWorld);
+      const origin = base(tooth).applyMatrix4(head.matrixWorld.clone().invert());
+      const match = remaining.findIndex(s => s.base.distanceTo(origin) < .00001);
+      assert(match >= 0, `missing or duplicate CAD seat ${row}/${place}`);
+      const [socket] = remaining.splice(match, 1);
+      assert(socket.z.angleTo(new T.Vector3(0, -1, 0).transformDirection(local)) < .00001);
+    }
+  }
+  assert.equal(completed, 408);
+  assert.equal(remaining.length, 0);
+  assert.equal(new Set(cutter.installed.values()).size, 51);
+  for (const [key, tooth] of cutter.installed) {
+    assert.equal(tooth.parent, cutter.hub);
+    const [row, place] = key.split("/").map(Number);
+    const mount = cutter.seat({row, place}).mount;
+    assert(tooth.matrix.elements.every((v, i) => Math.abs(v - mount.elements[i]) < 1e-8));
+  }
+  command("stop");
+  command("reset");
+  assert.equal(cutter.angle, 0);
+  assert.equal(cutter.installed.size, 0);
+  assert.equal(cutter.hub.children.length, 1);
+  assert([...sim.rack.values()].every(s => s.tooth === s.original && s.tooth.parent === s.parent));
+  sim.handle({ type: "step", runId, index: 0, speed: 1, step: { action: "approach", row: 4, place: 2, pick: 1 } });
+  sim.tick(performance.now() + 400);
+  command("estop");
+  const stopped = cutter.angle;
+  sim.tick(performance.now() + 10000);
+  assert(stopped !== 0 && stopped === cutter.angle);
+  command("reset");
+  console.log("PASS 408 steps, 51 unique CAD seats, max release delta", (error * 1000).toFixed(4), "mm");
 }

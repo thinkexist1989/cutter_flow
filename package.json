@@ -3,7 +3,7 @@
   "displayName": "CutterFlow",
   "icon": "media/icon.png",
   "description": "铰刀刀齿装配工艺包 · 编排装配流程，仿真 EFORT 机械臂，监控工序并导出 PGM。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "localdev",
   "repository": {
     "type": "git",

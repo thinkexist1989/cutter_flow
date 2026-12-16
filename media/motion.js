@@ -1,4 +1,5 @@
 import { modouJointsToUrdf, solveIkRobust, waypointToJ6Target, wrapAngle } from "./ik.js";
+import { CutterHead } from "./cutter.js";
 
 // One clock for the arm, gripper, detection delays and dwell steps. Each phase is
 // sampled by the render loop. Dropping the job also drops all its pending phases.
@@ -20,12 +21,13 @@ export class StationMotion {
       throw new Error("工位缺少关节或夹爪");
     }
     this.openZ = this.jaws.map(jaw => jaw.position.z);
+    this.cutter = new CutterHead(robot, config.cutter);
     this.rack = new Map();
     for (const { id } of trajectories.teeth) {
       const tooth = robot.links[`tooth_${id}`];
       if (!tooth) throw new Error(`工位缺少刀齿 ${id}`);
       tooth.updateMatrix();
-      this.rack.set(id, { tooth, parent: tooth.parent, matrix: tooth.matrix.clone() });
+      this.rack.set(id, { tooth, original: tooth, parent: tooth.parent, matrix: tooth.matrix.clone() });
     }
     this.runId = null;
     this.locked = false;
@@ -38,7 +40,12 @@ export class StationMotion {
 
   restore() {
     this.carried = null;
-    for (const { tooth, parent, matrix } of this.rack.values()) {
+    this.insertion = null;
+    this.cutter.reset();
+    for (const slot of this.rack.values()) {
+      if (slot.tooth !== slot.original) slot.tooth.removeFromParent();
+      const { original: tooth, parent, matrix } = slot;
+      slot.tooth = tooth;
       if (tooth.parent !== parent) parent.add(tooth);
       matrix.decompose(tooth.position, tooth.quaternion, tooth.scale);
     }
@@ -47,6 +54,20 @@ export class StationMotion {
       this.robot.joints[name].setJointValue(value);
     }
     this.robot.updateMatrixWorld(true);
+  }
+
+  refill(row) {
+    // New blanks share the original meshes and textures. Leave installed
+    // parts on the spindle and preserve any blanks still on the rack.
+    for (const [id, slot] of this.rack) {
+      if (slot.tooth.parent === slot.parent) continue;
+      const blank = slot.original.clone();
+      blank.traverse(node => { node.name = ""; });
+      blank.name = `rack_${row}_${id}`;
+      slot.matrix.decompose(blank.position, blank.quaternion, blank.scale);
+      slot.parent.add(blank);
+      slot.tooth = blank;
+    }
   }
 
   get busy() {
@@ -65,6 +86,9 @@ export class StationMotion {
       railMm: zero_mm + sign * this.rail.angle * 1000,
       jointsDeg: this.arm.map(joint => joint.angle * 180 / Math.PI),
       gripperOpen: this.closed < 0.5,
+      cutterDeg: this.cutter.angle * 180 / Math.PI,
+      indexing: !!this.job?.phase?.indexing,
+      installed: this.cutter.installed.size,
       carried: this.carried
     });
   }
@@ -123,11 +147,60 @@ export class StationMotion {
     return this.move(targets, 1800);
   }
 
-  *plan({ action, pick, place, ms }) {
+  transfer(seat) {
+    const { rail, samples } = this.cutter.path(this.rack.get(this.carried).tooth, seat);
+    const targets = { [this.rail.name]: rail };
+    // Choose equivalent turns for the whole cycle. Taking the shortest route
+    // out alone can leave J6 more than 260° from home after retraction.
+    this.arm.forEach((joint, j) => {
+      const { lower, upper } = joint.limit;
+      const home = this.config.home[joint.name];
+      let best = Infinity;
+      for (const offset of [0, -2 * Math.PI, 2 * Math.PI]) {
+        if (!samples.every(q => q[j] + offset >= lower && q[j] + offset <= upper)) continue;
+        const angle = samples.at(-1)[j] + offset;
+        const travel = Math.max(Math.abs(angle - joint.angle), Math.abs(angle - home));
+        if (travel < best) {
+          best = travel;
+          targets[joint.name] = angle;
+        }
+      }
+      if (!Number.isFinite(best)) throw new Error(`齿座 ${seat.key} 超出 J${j + 1} 行程`);
+    });
+    this.insertion = samples;
+    return this.move(targets, 1800, true);
+  }
+
+  stroke(retract) {
+    const samples = this.insertion;
+    const last = samples.length - 1;
+    // Keep the same equivalent joint turn used by the transfer animation.
+    const offset = this.arm.map((joint, j) => joint.angle - samples[retract ? 0 : last][j]);
+    return { ms: 1500, apply: s => {
+      const u = (retract ? s : 1 - s) * last;
+      const i = Math.min(last - 1, Math.floor(u));
+      this.arm.forEach((joint, j) => {
+        const a = samples[i][j], b = samples[i + 1][j];
+        joint.setJointValue(a + (b - a) * (u - i) + offset[j]);
+      });
+    } };
+  }
+
+  *plan(step) {
+    const { action, pick, row = 1, ms, next } = step;
     switch (action) {
-      case "approach":
-        yield this.waypoint(pick, "pick_approach");
+      case "approach": {
+        if (step.refill) this.refill(row);
+        const move = this.waypoint(pick, "pick_approach");
+        const turn = this.cutter.indexTo(this.cutter.seat(step).angle);
+        if (turn) {
+          yield { ms: Math.max(move.ms, turn.ms), indexing: true, apply: s => {
+            move.apply(s);
+            turn.apply(s);
+          } };
+        } else yield move;
         break;
+      }
       case "inspectTooth":
       case "inspectSeat":
       case "wait":
@@ -145,21 +218,29 @@ export class StationMotion {
         yield this.waypoint(pick, "pick_lift");
         break;
       }
-      case "transfer":
-        yield this.waypoint(place, "assemble_approach");
+      case "transfer": {
+        if (this.carried !== pick) throw new Error(`夹具未持有刀齿 ${pick}`);
+        yield this.transfer(this.cutter.seat(step));
         break;
+      }
       case "assemble":
-        yield this.waypoint(place, "assemble");
+        yield this.stroke(false);
         break;
       case "release":
         if (this.carried !== pick) throw new Error(`夹具未持有刀齿 ${pick}`);
-        this.release();
+        this.cutter.mount(this.rack.get(pick).tooth, this.cutter.seat(step));
+        this.carried = null;
         yield this.grip(0);
-        yield this.waypoint(place, "assemble_retract");
+        yield this.stroke(true);
+        this.insertion = null;
         break;
-      case "home":
+      case "home": {
         yield this.move(this.config.home, 2000, true);
+        const angle = next ? this.cutter.seat(next).angle : this.cutter.presentation(row);
+        const turn = this.cutter.indexTo(angle);
+        if (turn) yield turn;
         break;
+      }
       case "夹紧":
         yield this.grip(1);
         break;

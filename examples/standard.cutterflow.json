@@ -1,6 +1,7 @@
 {
   "version": 1,
   "speed": 1,
+  "rows": [1],
   "jobs": [
     { "pick": 1, "place": 1 },
     { "pick": 2, "place": 2 }

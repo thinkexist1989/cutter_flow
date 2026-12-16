@@ -24,6 +24,7 @@ const paths = {
   cross: "M6 6l12 12M6 18 18 6", check: "M4 12l5 5L20 6",
   cube: "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10",
   monitor: "M2 12h5l3-9 4 18 3-9h5",
+  index: "M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v4l4 2",
   rail: "M3 6v12M21 6v12M4 12h16m-12 3-3-3 3-3m8 0 3 3-3 3",
   link: "M8 3v5m8-5v5M5 8h14v2c0 9-14 9-14 0zM12 17v4"
 };
@@ -32,19 +33,26 @@ export function icon(name, size = 16) {
 }
 export const num = value => String(value).padStart(2, "0");
 export const $ = id => document.getElementById(id);
+export const seat = task => `第 ${task.row} 排 · ${num(task.place)} 号座`;
 
 export function progress(state) {
-  const { plan, completed, phase, model } = state;
+  const { plan, completed, phase, model, tasks } = state;
   const count = plan.routine.length;
-  const total = count * plan.jobs.length;
+  const total = count * tasks.length;
   const index = Math.min(completed, total - 1);
-  const job = plan.jobs[Math.floor(index / count)];
+  const group = Math.floor(index / count);
+  const job = tasks[group];
   const step = plan.routine[index % count];
+  const next = step.action === "home" ? tasks[group + 1] : undefined;
+  const indexing = state.telemetry?.indexing && (phase === "running" || phase === "paused");
+  const display = indexing && step.action === "home" && !next;
+  const target = indexing && next ? next : job;
+  const label = display ? "整排展示" : indexing ? "刀盘分度" : labels[step.action];
   const phaseLabel = {
     idle: "待运行", running: "运行中", paused: "已暂停", stopped: "已停止", done: "已完成", error: "执行失败", estop: "已急停"
   }[phase];
   const detail = { closed: "未打开工位", loading: "正在加载", file: "模型预览", error: "加载失败" }[model];
   const status = phase === "estop" ? phaseLabel : detail || (state.tcp.active ? "外部输入" : phaseLabel);
   const active = phase === "running" || phase === "paused";
-  return { count, total, index, job, step, active, status };
+  return { count, total, index, group, job, target, label, active, status };
 }

@@ -28,6 +28,23 @@ section { margin: 0 var(--pad); padding: 17px 0; }
 section + section, #manual > section { border-top: 1px solid var(--line); }
 section > .between:first-child { margin-bottom: 10px; min-height: 24px; }
 .link { height: 24px; font-size: 12px; color: var(--tint); padding: 0; }
+#scope { color: var(--tint); font-weight: 500; font-size: 12px; }
+#templates, #rows { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+#templates { padding: 3px; background: var(--field); border-radius: 9px; }
+#templates button, #rows button { padding: 0; color: var(--secondary); font-size: 12px; }
+#templates button { height: 28px; }
+#templates button[aria-pressed=true] {
+  background: var(--hover); color: var(--ink); font-weight: 600; border-color: var(--line);
+}
+#rows { grid-template-columns: repeat(6, 1fr); margin-top: 9px; }
+#rows button { height: 45px; flex-direction: column; gap: 0; border-color: var(--line); }
+#rows button small { color: inherit; font-size: 11px; }
+#rows button[aria-pressed=true] {
+  color: var(--tint); background: color-mix(in srgb,var(--tint) 9%,transparent);
+  border-color: color-mix(in srgb,var(--tint) 52%,transparent);
+}
+#order { margin-top: 8px; }
+#skipped { margin-top: 4px; color: var(--warn); }
 #rack { display: grid; grid-template-columns: repeat(9,minmax(0,1fr)); gap: 2px; }
 #rack button {
   padding: 0; color: var(--secondary); display: flex; flex-direction: column;
@@ -36,7 +53,12 @@ section > .between:first-child { margin-bottom: 10px; min-height: 24px; }
 }
 #rack button[aria-pressed=true] { color: var(--tint); border-color: transparent; border-bottom-color: currentColor; background: color-mix(in srgb,var(--tint) 10%,transparent); }
 #rack button[aria-pressed=true] svg { fill: color-mix(in srgb, currentColor 18%, transparent); }
-.caption { margin: 18px 0 7px; }
+#rows button.executing, #rack button.executing { background: var(--signal); color: var(--contrast); }
+.caption { margin: 11px 0 0; min-height: 28px; cursor: pointer; }
+.caption:hover small { color: var(--tint); }
+.caption:focus-visible { outline: 2px solid var(--vscode-focusBorder, var(--tint)); }
+#mapping[open] .caption { margin-bottom: 6px; }
+#mapping[open] .caption svg { transform: rotate(180deg); }
 #jobs { display: grid; gap: 5px; }
 #jobs li {
   display: grid; align-items: center; grid-template-columns: 15px 1fr 15px 1fr auto; gap: 6px;
@@ -103,6 +125,9 @@ output { text-align: center; }
   nav { gap: 10px; }
   .insertion { flex-wrap: wrap; }
   .insertion select { flex-basis: 100%; }
+  #templates { grid-template-columns: 1fr; }
+  #rows { grid-template-columns: repeat(3, 1fr); }
+  #rack { grid-template-columns: repeat(5, 1fr); }
 }
 @media(max-height: 790px) {
   header { padding-top: 6px; }

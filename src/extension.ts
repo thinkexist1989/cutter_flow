@@ -11,7 +11,8 @@ type ViewerEvent =
   | { type: "viewerReady" | "requestOpenModel" | "requestLoadStation" }
   | { type: "modelState"; state: Exclude<Model, "closed">; message?: string }
   | { type: "stepDone"; runId: number; index: number; error?: string }
-  | { type: "telemetry"; railMm: number; jointsDeg: number[]; gripperOpen: boolean; carried: number | null };
+  | { type: "telemetry"; railMm: number; jointsDeg: number[]; gripperOpen: boolean; carried: number | null;
+      cutterDeg: number; indexing: boolean; installed: number };
 type ControlEvent =
   | { type: "open" | "monitor" | "load" | "save" | "export" | "station" | "tcp" }
   | { type: "start" | "pause" | "resume" | "stop" | "reset" | "estop" }
@@ -141,12 +142,18 @@ export function activate(context: vscode.ExtensionContext) {
           else runner.configure(runner.state.plan);
         }
         break;
-      case "telemetry":
+      case "telemetry": {
+        if (model !== "station") return;
+        const indexingChanged = telemetry?.indexing !== message.indexing;
         telemetry = message;
+        // Keep the HUD in sync with indexing inside an approach/home step
+        // without echoing the entire state back on every joint sample.
+        if (indexingChanged) void webview.postMessage(snapshot());
         for (const [id, client] of clients) {
           if (id !== "viewer") void client.postMessage(message);
         }
         return;
+      }
       case "stepDone":
         runner.acknowledge(message.runId, message.index, message.error);
         break;

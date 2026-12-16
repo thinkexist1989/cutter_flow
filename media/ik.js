@@ -10,6 +10,7 @@ const ARM_CHAIN = [
 // 墨斗表是 SolidWorks CAD 轴系、相对 J1 基座。URDF 视觉 = Rx(90)*CAD，
 // 所以 CAD (x,y,z) → 导轨后 (x, -z, y)，再平移到 J1。
 const J1_IN_RAIL = ARM_CHAIN[0].origin;
+export const J1_ZERO_Z = RAIL_ORIGIN[2] + J1_IN_RAIL[2];
 const RX90 = [
   [1, 0, 0],
   [0, 0, -1],

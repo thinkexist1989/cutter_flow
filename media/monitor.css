@@ -2,6 +2,12 @@ body.monitor { --bg: var(--vscode-panel-background, #1e1e1e); --pad: clamp(16px,
 #app { height: 100%; display: flex; flex-direction: column; }
 header,footer { padding: 0 var(--pad); flex: none; }
 header { min-height: 46px; flex-wrap: wrap; row-gap: 2px; padding-block: 6px; }
+.headline { flex-wrap: wrap; row-gap: 3px; }
+#jump, #follow { font-size: 12px; height: 26px; padding-inline: 6px; }
+#jump { width: 88px; color: var(--secondary); }
+#jump:has(option:checked:not([value=""])) { width: 176px; color: var(--ink); }
+#jump option, #jump optgroup { background: var(--bg); }
+#follow { color: var(--tint); }
 header .dot { color: var(--signal, var(--secondary)); }
 h1 { font-size: 15px; white-space: nowrap; }
 #now { margin-left: 6px; color: var(--secondary); }
@@ -41,9 +47,10 @@ li.current .node {
   background: var(--signal, var(--secondary)); color: var(--bg);
   outline: 1px solid var(--signal, var(--secondary)); outline-offset: 3px;
 }
-footer { display: flex; gap: clamp(12px, 3.6vw, 42px); font-size: 12px; color: var(--secondary); padding-block: 10px; border-top: 1px solid var(--line); flex-wrap: wrap; row-gap: 4px; }
+footer { display: flex; gap: clamp(10px, 2vw, 36px); font-size: 12px; color: var(--secondary); padding-block: 10px; border-top: 1px solid var(--line); flex-wrap: wrap; row-gap: 4px; }
 footer span { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 footer b { font-weight: 500; color: var(--ink); }
+#cutter.turning, #cutter.turning b { color: var(--signal, var(--tint)); }
 #speed { margin-left: auto; }
 .detail, .description { display: none; }
 #joints {
@@ -75,8 +82,9 @@ footer b { font-weight: 500; color: var(--ink); }
   section h2 { width: 66px; }
   li { flex-basis: 61px; min-width: 61px; }
 }
-@media(max-width: 620px) {
+@media(max-width: 790px) {
   footer { gap: 5px 15px; } footer svg { display: none; }
+  .totals progress { display: none; }
 }
 @media(max-height: 154px) {
   header { min-height: 28px; padding-block: 2px; }
