@@ -7,7 +7,7 @@
   "publisher": "localdev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/thinkexist1989/3d_viewer_extension.git"
+    "url": "https://github.com/thinkexist1989/cutter_flow.git"
   },
   "engines": {
     "vscode": "^1.106.0"
